@@ -8,6 +8,8 @@ against the pull request, its commits and its CI runs, and reports the verdict a
 verdict comes with a record: `dunstan verify` recomputes it offline and `dunstan rerun` re-reads
 the sources, so a reviewer or customer can check it themselves. Deterministic, no LLM.
 
+[Explore example claims in the Dunstan Hugging Face Space](https://huggingface.co/spaces/BargLabs/dunstan).
+
 Add it to a workflow; the agent's report goes in the pull request body
 (`npx -y dunstan template --base main` writes the block for you):
 
