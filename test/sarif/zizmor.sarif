@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "zizmor",
+          "version": "0.0.0-handwritten",
+          "informationUri": "https://example.org/zizmor",
+          "rules": [
+            {
+              "id": "unpinned-uses",
+              "fullDescription": { "text": "DUNSTAN-CANARY-7f3a9c rule description" }
+            },
+            {
+              "id": "template-injection",
+              "fullDescription": { "text": "DUNSTAN-CANARY-7f3a9c rule description" }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "unpinned-uses",
+          "level": "warning",
+          "message": { "text": "DUNSTAN-CANARY-7f3a9c action is not pinned to a hash" },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": ".github/workflows/DUNSTAN-CANARY-7f3a9c.yml" },
+                "region": {
+                  "startLine": 12,
+                  "snippet": { "text": "uses: actions/checkout@v4 # DUNSTAN-CANARY-7f3a9c" }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "unpinned-uses",
+          "level": "warning",
+          "message": { "text": "DUNSTAN-CANARY-7f3a9c action is not pinned to a hash" },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": ".github/workflows/DUNSTAN-CANARY-7f3a9c.yml" },
+                "region": {
+                  "startLine": 20,
+                  "snippet": { "text": "uses: actions/setup-node@v4 # DUNSTAN-CANARY-7f3a9c" }
+                }
+              }
+            }
+          ],
+          "partialFingerprints": { "primaryLocationLineHash": "DUNSTAN-CANARY-7f3a9c" }
+        },
+        {
+          "ruleId": "template-injection",
+          "level": "error",
+          "message": { "text": "DUNSTAN-CANARY-7f3a9c code injection via template expansion" },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": ".github/workflows/DUNSTAN-CANARY-7f3a9c.yml" },
+                "region": {
+                  "startLine": 31,
+                  "snippet": { "text": "run: echo ${{ github.event.issue.title }} DUNSTAN-CANARY-7f3a9c" }
+                }
+              }
+            }
+          ],
+          "properties": { "note": "DUNSTAN-CANARY-7f3a9c" }
+        }
+      ]
+    }
+  ]
+}

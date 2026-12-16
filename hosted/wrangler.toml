@@ -37,6 +37,18 @@ bucket_name = "dunstan-records"
 # Records stay in the EU jurisdiction (docs/hosted.md, "What is kept, and for how long").
 jurisdiction = "eu"
 
+[observability]
+# Workers Logs, so an incident on the hosted check can be investigated (docs/hosted.md, "What is
+# kept"): Cloudflare keeps for 7 days what the Worker writes to the console, which is only the two
+# lines hosted/src/app.ts writes (an internal error's class and frames, the sweep's counts).
+# Invocation logs stay off: Cloudflare's docs say they hold "details such as the Request, Response",
+# and do not say whether request headers, and so the Authorization key, are among them. Traces are
+# not enabled: with no [observability.traces] block, `enabled = true` turns on logs only.
+enabled = true
+
+[observability.logs]
+invocation_logs = false
+
 [triggers]
 # The retention and uninstall sweep, daily.
 crons = ["17 3 * * *"]

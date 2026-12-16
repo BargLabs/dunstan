@@ -16,10 +16,10 @@
   ],
   "predicateType": "https://barglabs.ai/dunstan/record/v0.1",
   "predicate": {
-    "spec": "0.1.13",
+    "spec": "0.1.14",
     "checker": {
       "name": "dunstan",
-      "version": "0.1.26",
+      "version": "0.1.27",
       "digest": {
         "sha256": "73a50031c8bdf06b0bd96062386dc3347ad18d6b3c458c4dae123efd6e6c044a"
       }
@@ -171,6 +171,7 @@
               "runId": 7001,
               "runAttempt": 1,
               "executed": 128,
+              "skipped": 0,
               "failed": 0
             }
           ]
@@ -382,7 +383,7 @@
     "verdict": "pass",
     "digests": {
       "claims": "ee1451abd7d13f0095476c11fbfa5808bf5c8005853dc2f19d243b20e93ad96a",
-      "evidence": "2fc9f6a8795f0c4a475aedafe2970579fb922db5929f00b3914bb0313a4a9213"
+      "evidence": "e4d3f9835eae437ac3ee4bb97904b947f34f3b725d59d25d7f00f6927cc9b9bc"
     },
     "rerun": {
       "offline": "dunstan verify pass.json",

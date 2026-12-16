@@ -48,7 +48,24 @@ export type Reference =
   | { issue: string; relation: 'closes' | 'cites' }
   | { commit: string; relation: 'cites' };
 
+// DRAFT 0.2.0 only (D.15): a SARIF 2.1.0 file a CI run published, named as a `junit` record is.
+export interface SarifRecord {
+  kind: 'sarif';
+  workflow: string;
+  job: string;
+  artifact: string;
+  path: string;
+}
+
+// DRAFT 0.2.0 only (D.15): the number of findings the agent says `tool` reports at the head.
+export interface ScanClaim {
+  tool: string;
+  findings: number;
+  record: SarifRecord | LocalRecord | OtherRecord;
+}
+
 export interface Block {
+  // "0.1", or "0.2-draft" for a DRAFT block (D.15), which a checker reads only when asked to.
   dunstan: string;
   headCommit: string;
   filesChanged: string[];
@@ -57,6 +74,8 @@ export interface Block {
   references?: Reference[];
   mergedAt?: string;
   deployedAt?: { at: string; environment: string };
+  // DRAFT 0.2.0 only (D.15). A 0.1 block with it is invalid.
+  scans?: ScanClaim[];
 }
 
 // A section the checker could not use (spec section 6, "Read status").
@@ -151,10 +170,13 @@ export type CheckRunsEvidence =
   | { status: 'ok'; commit: string; excludedIds: number[]; runs: CheckRun[] }
   | Unread;
 
+// `skipped` (spec 0.1.14) is the run's test cases with a `skipped` child. A record written before
+// 0.1.14 has none, and its count rows are decided on `executed` alone, as they were.
 export interface TestRecordRun {
   runId: number;
   runAttempt: number;
   executed: number;
+  skipped?: number;
   failed: number;
 }
 
@@ -162,7 +184,8 @@ export type TestRecordEvidence =
   | { record: JunitRecord; status: 'ok'; runs: TestRecordRun[] }
   | ({ record: JunitRecord } & Unread);
 
-// DRAFT 0.2.0 only (D.13): a candidate run's counts with its skipped test cases.
+// A candidate run's counts with its skipped test cases always read: the 0.1 reader's, and a
+// baseline's (DRAFT 0.2.0, D.13).
 export interface CountedRun extends TestRecordRun {
   skipped: number;
 }
@@ -177,6 +200,36 @@ export interface BaselineEvidence {
   baseSha: string | null;
   testRecords: { record: JunitRecord; head: CountedRuns; base: CountedRuns }[];
 }
+
+// DRAFT 0.2.0 only (D.15): one SARIF `run` in a file, as a checker reads it: the driver's name and
+// version, and the results that have no accepted suppression, counted in total, per level and per
+// rule id. Nothing else in the file is read.
+export interface ScanLevels {
+  error: number;
+  warning: number;
+  note: number;
+  none: number;
+}
+
+export interface ScanTool {
+  name: string;
+  version: string | null;
+  findings: number;
+  byLevel: ScanLevels;
+  // In code-unit order of ruleId, a result with no ruleId first as null.
+  ruleIds: { ruleId: string | null; count: number }[];
+}
+
+// One candidate run's SARIF file: one entry per SARIF `run`, in file order.
+export interface ScanRun {
+  runId: number;
+  runAttempt: number;
+  tools: ScanTool[];
+}
+
+export type ScanRecordEvidence =
+  | { record: SarifRecord; status: 'ok'; runs: ScanRun[] }
+  | ({ record: SarifRecord } & Unread);
 
 export type DeploymentRelation = 'head' | 'merge' | 'descendant' | 'unrelated' | 'unknown';
 
@@ -238,6 +291,36 @@ export interface ItemsEvidence {
   tests: { status: 'ok'; entries: TestItem[] } | ItemsUnread;
 }
 
+// DRAFT 0.2.0 only (D.16): the trailers a commit message's body declares, three keys only, as the
+// commit wrote them. Context: no claim row reads them, and nothing a trailer names is fetched.
+export type TrailerKey = 'Agent-Logs-Url' | 'Co-Authored-By' | 'Assisted-by';
+
+export interface Trailer {
+  key: TrailerKey;
+  // As written, unfolded and trimmed; at most 500 characters (code points).
+  value: string;
+  // An Agent-Logs-Url whose value is not an absolute https URL, or was cut.
+  note?: 'not a link';
+}
+
+export interface CommitTrailers {
+  commit: string;
+  // The kept trailers, in message order: at least one, at most 20.
+  trailers: Trailer[];
+  // What the limits left out: trailers of the three keys past the 20th, and characters cut.
+  leftOut: { trailers: number; characters: number };
+}
+
+export type TrailersEvidence =
+  // Each commit of the pull request that has a kept trailer, in the order GitHub lists them.
+  | { status: 'ok'; commits: CommitTrailers[] }
+  | {
+      status: 'unreadable';
+      source: 'pull_request_commits';
+      // A page that failed or answered in another shape, or a list short of GitHub's count.
+      reason: 'read_failed' | 'commits_short_of_total';
+    };
+
 export interface Evidence {
   pullRequest: PullRequestEvidence;
   files?: FilesEvidence;
@@ -252,6 +335,12 @@ export interface Evidence {
   // DRAFT 0.2.0 only (D.14): the test file patterns the consumer gave the checker. Never read from
   // the repository; no claim row reads them.
   testPaths?: { patterns: string[] };
+  // DRAFT 0.2.0 only (D.15): per distinct `sarif` record a DRAFT block's `scans` names, its
+  // candidate runs at the head. Read only for a DRAFT block.
+  scanRecords?: ScanRecordEvidence[];
+  // DRAFT 0.2.0 only (D.16): the commits' declared trailers, read only when the consumer asks.
+  // Never evidence for a claim row: no row reads them.
+  trailers?: TrailersEvidence;
   sources: Source[];
 }
 

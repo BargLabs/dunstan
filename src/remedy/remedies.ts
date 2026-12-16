@@ -206,6 +206,44 @@ export function remedyFor(claim: Claim, context: RemedyContext): string | undefi
   return remedyForReason(claim.reason, context);
 }
 
+// DRAFT 0.2.0 (D.15): the line under a scan row, `/scans/<i>/findings`, for each reason it can
+// carry. Kept apart from REMEDIES, whose lines the survey mapping's digest covers, so no survey
+// changes. Unlike a tests row, a scan row that fails gets a line too: the agent either declares
+// the record's count or fixes the findings. A reason with no entry here takes REMEDIES' line.
+const SARIF_UPLOAD =
+  "Upload the scanner's SARIF file (--format sarif) as an artifact in CI, and name it in the block: its workflow, job, artifact and path";
+
+export const SCAN_REMEDIES: Readonly<Record<string, Remedy>> = {
+  count_mismatch: line(
+    'the record holds another count: declare the count the record holds, or fix the findings and let CI scan the head again.',
+  ),
+  record_not_found: line(
+    `no run of the named workflow at the head uploaded that artifact from that job. ${SARIF_UPLOAD}.`,
+  ),
+  local_run_not_in_record: line(`this count is from a local scan. ${SARIF_UPLOAD}.`),
+  scan_tool_not_in_record: line(
+    'the SARIF file holds no run of that tool: name the tool exactly as its SARIF names it (tool.driver.name), or name the artifact that holds its SARIF file.',
+  ),
+  no_comparable_record_field: line(
+    `this record's kind has nothing Dunstan can compare. ${SARIF_UPLOAD}, as a sarif record; for a scan that left no file in CI, declare {"kind": "local"}.`,
+  ),
+  record_producer_changed_by_pr: line(
+    'This pull request changes the workflow that produced the SARIF file, so the record is its own evidence. Land the workflow change separately, then declare the count.',
+  ),
+  record_ambiguous: line('Several runs at the head disagree on the count.'),
+  'source_unreadable:artifact': ({ hasToken }) =>
+    hasToken
+      ? "the run uploaded the SARIF file, but it could not be read: it expired, was uploaded outside the latest attempt of the named job, the job had not completed, or the file is not SARIF 2.1.0 within the checker's limits. Re-run the job to upload it again, or check again once the job completes."
+      : 'GitHub answers an artifact download only with a token (401 without one, even on a public repository). Check again with GITHUB_TOKEN set to a token that can read the repository, with actions: read.',
+};
+
+// The remedy for a scan row (DRAFT D.15) that does not pass, or undefined for any other row.
+export function scanRemedyFor(claim: Claim, context: RemedyContext): string | undefined {
+  if (claim.verdict === 'pass' || claim.reason === undefined) return undefined;
+  if (!/^\/scans\/[0-9]+\/findings$/.test(claim.field)) return undefined;
+  return SCAN_REMEDIES[claim.reason]?.(context) ?? remedyForReason(claim.reason, context);
+}
+
 // Every line in one context, keyed by reason: what the survey mapping's digest covers.
 export function remedyTable(context: RemedyContext): Record<string, string> {
   return Object.fromEntries(Object.entries(REMEDIES).map(([reason, r]) => [reason, r(context)]));

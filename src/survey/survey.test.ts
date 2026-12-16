@@ -814,3 +814,56 @@ describe('the rates', () => {
     expect(rate(0, 0)).toEqual({ numerator: 0, denominator: 0, value: null, wilson95: null });
   });
 });
+
+describe('zero-block repository hint (#177)', () => {
+  it('hints --advisory in the summary when no selected PR has a block and --advisory is off', async () => {
+    const base = surveyWorld();
+    // Keep only the block_missing PRs from the fixture world.
+    const world: SurveyWorld = {
+      ...base,
+      pullRequests: base.pullRequests.filter(
+        (pr) =>
+          pr.scenario !== undefined &&
+          (typeof pr.scenario.pr.body !== 'string' ||
+            !pr.scenario.pr.body.includes('dunstan-handback')),
+      ),
+    };
+    expect(world.pullRequests.length).toBeGreaterThan(0);
+
+    const out = join(dir, 'no-blocks.json');
+    const summary = join(dir, 'no-blocks.md');
+    const r = await cli(
+      ['survey', '--repo', REPO, '--last', '10', '--out', out, '--summary', summary],
+      world,
+    );
+    expect(r.code).toBe(0);
+    const rec = JSON.parse(readFileSync(out, 'utf8')) as SurveyRecord;
+    expect(rec.aggregate.pullRequests.selected).toBeGreaterThan(0);
+    expect(rec.aggregate.pullRequests.blockFound).toBe(0);
+    const md = readFileSync(summary, 'utf8');
+    expect(md).toContain('No selected pull request carries a `dunstan-handback` block yet.');
+    expect(md).toContain(`dunstan survey --repo ${REPO} --advisory --out <survey.json>`);
+
+    const outAdv = join(dir, 'no-blocks-adv.json');
+    const summaryAdv = join(dir, 'no-blocks-adv.md');
+    const rAdv = await cli(
+      [
+        'survey',
+        '--repo',
+        REPO,
+        '--last',
+        '10',
+        '--advisory',
+        '--out',
+        outAdv,
+        '--summary',
+        summaryAdv,
+      ],
+      world,
+    );
+    expect(rAdv.code).toBe(0);
+    expect(readFileSync(summaryAdv, 'utf8')).not.toContain(
+      'No selected pull request carries a `dunstan-handback` block yet.',
+    );
+  });
+});

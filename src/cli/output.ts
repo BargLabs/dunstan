@@ -2,13 +2,14 @@
 
 import type { Readable, Writable } from 'node:stream';
 import { precisionText } from '../advisory/precision.js';
-import { advisoryLine, noteText } from '../advisory/present.js';
+import { advisoryLine, noteText, scanLine, testCountLine } from '../advisory/present.js';
+import { isScanRow } from '../check/index.js';
 import type { Verdict } from '../check/types.js';
 import type { GitHubClient } from '../evidence/http.js';
 import type { EvidenceReaders } from '../pipeline/check-pull-request.js';
 import type { DunstanRecord } from '../record/build.js';
-import { type RemedyContext, remedyFor } from '../remedy/remedies.js';
-import { contextFlags, contextText } from './context.js';
+import { type RemedyContext, remedyFor, scanRemedyFor } from '../remedy/remedies.js';
+import { contextFlags, contextText, trailerContextLines } from './context.js';
 import { VERDICT_LIMITS } from './limits.js';
 
 export interface CliIo {
@@ -104,9 +105,23 @@ export function renderRecord(record: DunstanRecord, context: RemedyContext): str
     lines.push('', rows[0] as string);
     p.claims.forEach((c, i) => {
       lines.push(rows[i + 1] as string);
+      if (isScanRow(c)) {
+        // DRAFT D.15: the tool, the declared and the recorded count, and what would settle it.
+        const scan = scanLine(c, b.status === 'found' ? b.value : null, p.evidence);
+        if (scan !== undefined) lines.push(`  scan: ${scan}`);
+        const remedy = scanRemedyFor(c, context);
+        if (remedy !== undefined) lines.push(`  remedy: ${remedy}`);
+        return;
+      }
+      // Spec 0.1.14: the declared total and the record's executed and skipped test cases.
+      const tests = testCountLine(c, b.status === 'found' ? b.value : null, p.evidence);
+      if (tests !== undefined) lines.push(`  tests: ${tests}`);
       const remedy = remedyFor(c, gitlab ? { ...context, forge: 'gitlab' } : context);
       if (remedy !== undefined) lines.push(`  remedy: ${remedy}`);
     });
+    if (p.claims.some(isScanRow)) {
+      lines.push('scan rows (/scans/…, DRAFT 0.2.0, spec D.15) are not part of the verdict');
+    }
   }
   const unread = p.evidence.sources.filter((s) => s.error !== undefined);
   if (unread.length > 0) {
@@ -139,6 +154,26 @@ export function renderRecord(record: DunstanRecord, context: RemedyContext): str
         ]),
       );
     }
+    const workflowRuns = a.workflowRuns ?? [];
+    if (workflowRuns.length > 0 || a.workflowRunsTruncated === true) {
+      lines.push(
+        '',
+        'cited workflow run coverage (context only; skipped jobs mean partial evidence):',
+      );
+      for (const run of workflowRuns) {
+        if (run.status === 'unreadable') {
+          lines.push(`  run ${run.runId}: coverage unknown (${run.reason})`);
+          continue;
+        }
+        lines.push(
+          `  run ${run.runId}: ${run.coverage}; ${run.total} jobs, ${run.succeeded} succeeded, ${run.skipped} skipped, ${run.failedOrCancelled} failed/cancelled, ${run.other} other${run.incomplete > 0 ? `, ${run.incomplete} incomplete` : ''}`,
+        );
+        if (run.skippedJobs.length > 0)
+          lines.push(`    skipped jobs: ${run.skippedJobs.join(', ')}`);
+      }
+      if (a.workflowRunsTruncated === true)
+        lines.push('  only the lowest 20 cited run ids were inspected');
+    }
   }
   const flags = contextFlags(record);
   if (flags.length > 0) {
@@ -149,5 +184,14 @@ export function renderRecord(record: DunstanRecord, context: RemedyContext): str
     );
   }
   lines.push('', `verdict: ${p.verdict}`, VERDICT_LIMITS[p.verdict]);
+  // DRAFT D.16: what the commits declare, after the verdict and never part of it.
+  const trailers = trailerContextLines(record);
+  if (trailers.length > 0) {
+    lines.push(
+      '',
+      'commit trailers (context, not part of the verdict):',
+      ...trailers.map((t) => `  ${t}`),
+    );
+  }
   return `${lines.join('\n')}\n`;
 }

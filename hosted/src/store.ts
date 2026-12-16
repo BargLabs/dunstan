@@ -51,21 +51,42 @@ export async function renameInstallation(db: Database, id: number, account: stri
   await db.prepare('UPDATE installations SET account = ? WHERE id = ?').bind(account, id).run();
 }
 
-// The installation an API key (by its hash) belongs to, unless it is being deleted.
-export async function installationForKey(
-  db: Database,
-  keyHash: string,
-): Promise<Installation | null> {
+// What an API key (by its hash) grants: its installation, unless that is being deleted; when the key
+// stops working (null: never); and the one repository it works for (null: every repository in the
+// installation). Whether it has expired is the caller's to decide, by the Worker's clock.
+export interface KeyGrant {
+  installation: Installation;
+  expiresAt: Date | null;
+  repository: string | null;
+}
+
+export async function installationForKey(db: Database, keyHash: string): Promise<KeyGrant | null> {
   const row = await db
     .prepare(
-      'SELECT i.id, i.account, i.retention_days, i.deleting FROM api_keys k ' +
-        'JOIN installations i ON i.id = k.installation_id WHERE k.key_hash = ? AND i.deleting = 0',
+      'SELECT i.id, i.account, i.retention_days, i.deleting, k.expires_at, k.repository ' +
+        'FROM api_keys k JOIN installations i ON i.id = k.installation_id ' +
+        'WHERE k.key_hash = ? AND i.deleting = 0',
     )
     .bind(keyHash)
-    .first<InstallationRow>();
-  return row === null
-    ? null
-    : { id: row.id, account: row.account, retentionDays: row.retention_days };
+    .first<InstallationRow & { expires_at: string | null; repository: string | null }>();
+  if (row === null) return null;
+  return {
+    installation: { id: row.id, account: row.account, retentionDays: row.retention_days },
+    expiresAt: row.expires_at === null ? null : new Date(row.expires_at),
+    repository: row.repository,
+  };
+}
+
+// Whether a key with this expiry still works at `now`: until the instant it expires, not at it. An
+// expiry that does not parse counts as passed.
+export function keyLive(expiresAt: Date | null, now: Date): boolean {
+  return expiresAt === null || expiresAt.getTime() > now.getTime();
+}
+
+// Whether a key bound to `bound` (null: unbound) works for `repository`. GitHub compares owner and
+// name without regard to case.
+export function keyCoversRepository(bound: string | null, repository: string): boolean {
+  return bound === null || bound.toLowerCase() === repository.toLowerCase();
 }
 
 // ---------------------------------------------------------------- records
@@ -164,6 +185,8 @@ export interface SweepReport {
   uninstalled: number[];
   // Records deleted for being past retention, or for belonging to no installation.
   expired: number;
+  // API keys deleted for being past their expiry. Their installations' records are untouched.
+  keysExpired: number;
   // Steps that failed; the next sweep tries them again.
   failed: string[];
 }
@@ -178,16 +201,16 @@ export async function installationActive(db: Database, installationId: number): 
   return row !== null;
 }
 
-// The scheduled sweep, in three passes so that no failure in one stops the others: retention for
-// every installation; uninstalls (marked `deleting`, or gone at GitHub, so an uninstall whose webhook
-// never arrived is still honoured); and records no installation owns. `exists` answers null when
-// GitHub could not tell, and a failure to ask counts the same.
+// The scheduled sweep, in four passes so that no failure in one stops the others: expired API keys;
+// retention for every installation; uninstalls (marked `deleting`, or gone at GitHub, so an
+// uninstall whose webhook never arrived is still honoured); and records no installation owns.
+// `exists` answers null when GitHub could not tell, and a failure to ask counts the same.
 export async function sweep(
   env: Env,
   now: Date,
   exists: (installationId: number) => Promise<boolean | null>,
 ): Promise<SweepReport> {
-  const report: SweepReport = { uninstalled: [], expired: 0, failed: [] };
+  const report: SweepReport = { uninstalled: [], expired: 0, keysExpired: 0, failed: [] };
   const attempt = async (what: string, step: () => Promise<void>) => {
     try {
       await step();
@@ -195,6 +218,17 @@ export async function sweep(
       report.failed.push(`${what}: ${(e as Error).message}`);
     }
   };
+  // Expiries are written as toISOString writes them (migration 0002 refuses any other form), so they
+  // compare as text. A key is accepted only while its expiry is after the clock: one at it is gone.
+  await attempt('keys', async () => {
+    const { meta } = await env.DB.prepare(
+      'DELETE FROM api_keys WHERE expires_at IS NOT NULL AND expires_at <= ?',
+    )
+      .bind(now.toISOString())
+      .run();
+    report.keysExpired += meta.changes;
+  });
+
   const { results } = await env.DB.prepare(
     'SELECT id, account, retention_days, deleting FROM installations ORDER BY id',
   ).all<InstallationRow>();

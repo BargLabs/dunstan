@@ -640,6 +640,11 @@
                         "runId": { "type": "integer", "minimum": 1 },
                         "runAttempt": { "type": "integer", "minimum": 1 },
                         "executed": { "type": "integer", "minimum": 0 },
+                        "skipped": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Test cases with a skipped child. Added in spec 0.1.14; a record written before has none."
+                        },
                         "failed": { "type": "integer", "minimum": 0 }
                       }
                     }

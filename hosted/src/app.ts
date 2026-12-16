@@ -13,20 +13,23 @@ import { authenticate, type Deps, handleCheck, recordFileName, rerunOf } from '.
 import type { Env, ScheduledContext } from './env.js';
 import { installationExists } from './github-app.js';
 import { errorResponse, HttpError, json } from './http.js';
-import { getRecord, type SweepReport, sweep } from './store.js';
+import { getRecord, keyCoversRepository, type SweepReport, sweep } from './store.js';
 import { GuardedTransport, platformFetch } from './transport.js';
 import { handleWebhook } from './webhook.js';
 
 export type { Deps } from './check.js';
 
 async function handleRecord(request: Request, env: Env, deps: Deps, id: string): Promise<Response> {
-  const installation = await authenticate(request, env);
-  const found = await getRecord(env.RECORDS, installation, id, deps.now());
-  if (found === null) throw new HttpError(404, 'not_found', 'no record with that id is held');
+  const grant = await authenticate(request, env, deps.now());
+  const found = await getRecord(env.RECORDS, grant.installation, id, deps.now());
+  const notHeld = () => new HttpError(404, 'not_found', 'no record with that id is held');
+  if (found === null) throw notHeld();
   const record = JSON.parse(found.stored.record) as {
     predicate: { subject: { repository: string; pullRequest: number } };
   };
   const subject = record.predicate.subject;
+  // A key bound to one repository reads that repository's records only; another's is not held for it.
+  if (!keyCoversRepository(grant.repository, subject.repository)) throw notHeld();
   return json({
     id,
     record: found.stored.record,
@@ -57,13 +60,33 @@ async function route(request: Request, env: Env, deps: Deps): Promise<Response> 
   throw new HttpError(405, 'method_not_allowed', `${method} is not allowed on ${pathname}`);
 }
 
+// What the Worker logs (docs/hosted.md, "What is kept"). Workers Logs keeps what the Worker writes to
+// the console, so it writes only these two lines. An internal error is logged by its class and the
+// frames it was thrown from, never its message: a message can quote what it failed on (V8's JSON
+// parse error quotes the text it was reading, which may be a record or a GitHub answer), and a key,
+// a report, a record or a repository's content must never reach a log.
+export function internalErrorLine(e: unknown): string {
+  if (!(e instanceof Error)) return `dunstan-hosted: internal error (thrown ${typeof e})`;
+  const frames = (e.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line));
+  return [`dunstan-hosted: internal error ${e.name}`, ...frames.slice(0, 12)].join('\n');
+}
+
+// The sweep's counts only: no installation id, account or failure message.
+export function sweepLine(report: SweepReport): string {
+  return (
+    `dunstan-hosted: sweep uninstalled=${report.uninstalled.length} ` +
+    `records_expired=${report.expired} keys_expired=${report.keysExpired} ` +
+    `steps_failed=${report.failed.length}`
+  );
+}
+
 export async function handle(request: Request, env: Env, deps: Deps): Promise<Response> {
   try {
     return await route(request, env, deps);
   } catch (e) {
     if (e instanceof HttpError) return errorResponse(e);
     // Nothing about the failure is returned but that it happened; never a verdict.
-    console.error('dunstan-hosted: internal error', e);
+    console.error(internalErrorLine(e));
     return errorResponse(new HttpError(500, 'internal', 'internal error'));
   }
 }
@@ -71,7 +94,11 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
 export async function scheduledSweep(env: Env, deps: Deps): Promise<SweepReport> {
   const transport = new GuardedTransport(deps.network);
   const app = { appId: env.GITHUB_APP_ID, privateKey: env.GITHUB_APP_PRIVATE_KEY };
-  return sweep(env, deps.now(), (id) => installationExists(transport, app, id, deps.now()));
+  const report = await sweep(env, deps.now(), (id) =>
+    installationExists(transport, app, id, deps.now()),
+  );
+  console.log(sweepLine(report));
+  return report;
 }
 
 // The Worker. `digest` is the SHA-256 of the bundle this code runs from (hosted/build/build.ts).

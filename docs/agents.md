@@ -64,7 +64,7 @@ the artifact `dunstan-junit`, holding `junit.xml`, which are the two defaults `-
 ## `dunstan template`
 
 ```sh
-dunstan template [--base <ref>]
+dunstan template [--base <ref>] [--allow-detached]
                  [--tests-ci --tests-command <cmd> --tests-workflow <path> --tests-job <name>
                   [--tests-artifact <name>] [--tests-artifact-path <path>] [--repo <owner/name>]
                 | --tests-ci --gitlab-project <namespace/project> --mr <iid> [--gitlab-host <host>]
@@ -91,12 +91,17 @@ the GitLab merge request's head pipeline (GitLab profile 0.1).
 
 The block describes the local HEAD. Pushing more commits makes it stale, and the gate then reports
 `head_mismatch`, which is correct: run `dunstan template` again after the last push. Changes that are
-not committed are not in the block; the notes say when the working tree has some.
+not committed are not in the block; the notes say when the working tree has some. Untracked files
+(`??` in `git status`) are not in the block either, and do not make it wrong: when they are all
+there is, the note gives their count and says so; beside changes that are not committed, it gives
+their count after the note on those. Ignored files are never counted.
 
 It fails loud and never invents. With no git repository, a HEAD that cannot be read (no commit yet),
-a detached HEAD, a base that does not resolve, or no merge base, it exits 3, names the cause and
-prints no block. Git runs with an argument vector, never through a shell. The block is read back as
-the gate reads one before it is printed, so a template is never an invalid block.
+a detached HEAD (unless `--allow-detached` is given), a base that does not resolve, or no merge base,
+it exits 3, names the cause and prints no block. `--allow-detached` is for explicitly rebuilding a
+block at a historical commit; its note identifies the branch as `detached HEAD <sha>`. Git runs with
+an argument vector, never through a shell. The block is read back as the gate reads one before it is
+printed, so a template is never an invalid block.
 
 With `--tests-ci`, when no single count settles (no token, HEAD on no remote-tracking branch, CI not
 finished, no run uploaded the record, runs that disagree, an artifact that cannot be read; on

@@ -25,7 +25,7 @@ handback covers what the issue asked for: an accurate report of the wrong work p
 
 ## What it runs, reads and sends
 
-The plugin starts the MCP server with `npx -y dunstan@0.1.26 mcp`, which downloads the `dunstan`
+The plugin starts the MCP server with `npx -y dunstan@0.1.27 mcp`, which downloads the `dunstan`
 package at that exact version from the npm registry. The package is one self-contained file with no
 dependencies. The server runs on your machine and reads GitHub's API directly from it: the pull
 request, its files, commits, check runs, workflow runs and artifacts, deployments, and the issues the
@@ -33,6 +33,45 @@ block references. For a GitLab merge request it reads the same evidence from the
 check names, with the optional GitLab token, which it never sends to GitHub; nor the GitHub token to
 GitLab. Every request is a read. Nothing is written to either forge or the repository, and nothing is
 sent to Barg Labs.
+
+## Changes in 0.1.27
+
+Fixes from an early outside user's first install: #175, #176, #177, #178 and #179 (in #180 and
+#181), and #200.
+
+- **`dunstan template` tells untracked files apart from uncommitted changes (#200).** Untracked
+  files alone (build output, a local notes file) get a note with their count saying they are not in
+  the block and do not affect it, in place of the note for changes that are not committed. Beside
+  uncommitted changes, their count follows that note. The block is the same in every case.
+- **`dunstan template --allow-detached` (#179, in #181).** Builds a block for a commit checked out
+  at a detached HEAD, on request; the note names the branch as `detached HEAD <sha>`. Without the
+  flag a detached HEAD is still refused.
+- **`dunstan init` and `dunstan survey` for a first install (#175 to #178, in #180).** `init`
+  leaves a `CLAUDE.md` that imports `AGENTS.md` alone instead of appending the instructions twice;
+  merges Jest's and Vitest's test path patterns into one where both are found; says the gate checks
+  `headCommit`, `filesChanged`, `checks` and `references` without editing any workflow, and that
+  test counts are an optional second step; and names `unverifiable-conclusion: neutral` on the
+  Action step for a gradual rollout. A survey in which no selected pull request carries a block
+  names `dunstan survey --advisory`.
+- **A declared test total that counts the record's skips passes (spec 0.1.14, #182).** The count
+  row passes where the declared count equals the executed test cases, or the executed and skipped
+  test cases of the same JUnit file together, and the table prints all three, e.g. `tests: declared
+  1070 = 1067 executed + 3 skipped in the record`. Records hold `skipped` beside executed and
+  failed; a record written before 0.1.14 is decided as it was.
+- **The Action's summary prints the same count line (#183, in #185).**
+- **Cited workflow runs, as context (#181).** With `--advisory`, a workflow run the report cites
+  (`run <id>`, `workflow run <id>` or an Actions run URL in the pull request's repository) is read
+  at its latest attempt, and the record, the table and the Action summary show its jobs by outcome,
+  its skipped jobs and whether coverage is full, partial, incomplete or unreadable. At most 20 runs;
+  never part of the verdict.
+- **Scanner findings (DRAFT 0.2.0, spec D.15, #174).** With `dunstan check --draft-scans`, a DRAFT
+  block can declare `scans: [{tool, findings, record}]`, a finding count checked against the SARIF
+  file CI published, read as a JUnit record is. Only the tool name and version and each result's
+  rule id, level and suppression status are read. The rows are recorded and left out of the verdict.
+- **Commit trailers as context (DRAFT, spec D.16, #197).** `dunstan check --trailers` reads the pull
+  request's commit message bodies and keeps their `Agent-Logs-Url`, `Co-Authored-By` and
+  `Assisted-by` trailers, printed after the verdict as context and recorded in a DRAFT record; no
+  claim reads them. Command line only.
 
 ## Changes in 0.1.26
 

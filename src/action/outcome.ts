@@ -12,8 +12,9 @@ import {
   isPossibleDisagreement,
   noteText,
   POSSIBLE_DISAGREEMENT,
+  testCountLine,
 } from '../advisory/present.js';
-import type { Claim, Verdict } from '../check/types.js';
+import type { Block, Claim, Evidence, Verdict } from '../check/types.js';
 import { contextFlags, contextText } from '../cli/context.js';
 import { VERDICT_LIMITS } from '../cli/limits.js';
 import type { DunstanRecord } from '../record/build.js';
@@ -87,9 +88,16 @@ export function titleFor(record: DunstanRecord): string {
 
 // A claim's row, and under a tests row the record could not settle, its remedy as a row of its own:
 // one item, so the size limit never shows a row without its remedy.
-function claimRow(c: Claim, context: RemedyContext): string {
+function claimRow(
+  c: Claim,
+  block: Block | null,
+  evidence: Evidence,
+  context: RemedyContext,
+): string {
   const verdict = c.verdict === 'pass' ? 'pass' : `**${c.verdict}**`;
-  const row = `| <code>${escapeHtml(c.id)}</code> | ${code(c.declared)} | ${code(c.observed)} | ${verdict} | ${c.reason === undefined ? '' : `<code>${escapeHtml(c.reason)}</code>`} |`;
+  const countLine = testCountLine(c, block, evidence);
+  const observed = countLine === undefined ? code(c.observed) : escapeHtml(countLine);
+  const row = `| <code>${escapeHtml(c.id)}</code> | ${code(c.declared)} | ${observed} | ${verdict} | ${c.reason === undefined ? '' : `<code>${escapeHtml(c.reason)}</code>`} |`;
   const remedy = remedyFor(c, context);
   return remedy === undefined ? row : `${row}\n| ↳ remedy | | | | ${escapeHtml(remedy)} |`;
 }
@@ -157,22 +165,54 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 // The advisories section: the fixed line, with the figures when the record carries them, then each
 // possible disagreement with what the record shows and the observed value. Agreements and
 // unanswered advisories are counted in the head row only; every advisory is in the record.
-function advisorySection(section: AdvisorySection): Section {
+function advisorySection(section: AdvisorySection): Section[] {
   const shown = section.advisories.filter((a) => isPossibleDisagreement(a.note));
   const head = ['### Advisories (DRAFT, not part of the verdict)', '', advisoryLine(section)];
   if (shown.length > 0) {
     head.push('', '| Note | Kind | Value | Observed | Clause |', '| --- | --- | --- | --- | --- |');
   }
-  return {
-    head,
-    items: shown.map(
-      (a) =>
-        `| ${escapeHtml(noteText(a.note))} | <code>${a.kind}</code> | ${code(a.value)} | ${code(a.observed)} | ${code(a.clause)} |`,
-    ),
-    max: ADVISORY_ROWS,
-    more: (n) =>
-      `${plural(n, 'more possible disagreement is', 'more possible disagreements are')} in the record.`,
-  };
+  const sections: Section[] = [
+    {
+      head,
+      items: shown.map(
+        (a) =>
+          `| ${escapeHtml(noteText(a.note))} | <code>${a.kind}</code> | ${code(a.value)} | ${code(a.observed)} | ${code(a.clause)} |`,
+      ),
+      max: ADVISORY_ROWS,
+      more: (n) =>
+        `${plural(n, 'more possible disagreement is', 'more possible disagreements are')} in the record.`,
+    },
+  ];
+  const workflowRuns = section.workflowRuns ?? [];
+  if (workflowRuns.length > 0 || section.workflowRunsTruncated === true) {
+    const runLines = workflowRuns.map((run) => {
+      if (run.status === 'unreadable') {
+        return `- Run ${run.runId}: coverage unknown (${escapeHtml(run.reason)}).`;
+      }
+      const details = [
+        `${run.total} jobs`,
+        `${run.succeeded} succeeded`,
+        `${run.skipped} skipped`,
+        `${run.failedOrCancelled} failed/cancelled`,
+        `${run.other} other`,
+        ...(run.incomplete > 0 ? [`${run.incomplete} incomplete`] : []),
+        ...(run.skippedJobs.length > 0
+          ? [`skipped: ${run.skippedJobs.map(escapeHtml).join(', ')}`]
+          : []),
+      ].join('; ');
+      return `- Run ${run.runId}: **${run.coverage}** evidence; ${details}.`;
+    });
+    if (section.workflowRunsTruncated === true) {
+      runLines.push('- Only the lowest 20 cited run ids were inspected.');
+    }
+    sections.push({
+      head: ['### Cited workflow run coverage (context only)', ''],
+      items: runLines,
+      max: 20,
+      more: (n) => `${plural(n, 'more cited run is', 'more cited runs are')} in the record.`,
+    });
+  }
+  return sections;
 }
 
 // The markdown for the check-run summary and the job summary, at most SUMMARY_LIMIT characters in
@@ -216,7 +256,7 @@ export function renderSummary(outcome: Outcome): string {
       head.push(
         `| Advisory (DRAFT, not part of the verdict) | ${notes.length} advisories: ${count('agrees')} agree; ${count('agrees_by_name')} agree by name only; ${count('differs')} ${POSSIBLE_DISAGREEMENT}; ${count('unanswered')} unanswered. Extractor ${escapeHtml(p.advisory.extractor.version)}, comparison ${escapeHtml(p.advisory.comparison.version)}, precision ${escapeHtml(precisionText(p.advisory.precision))}. Each is in the record. |`,
       );
-      tail.push(advisorySection(p.advisory));
+      tail.push(...advisorySection(p.advisory));
     }
     head.push('');
     const unread = p.evidence.sources.filter((s) => s.error !== undefined);
@@ -250,8 +290,9 @@ export function renderSummary(outcome: Outcome): string {
   }
 
   const claims = record?.predicate.claims ?? [];
+  const block = record?.predicate.block.status === 'found' ? record.predicate.block.value : null;
   const table: Section | undefined =
-    claims.length === 0
+    claims.length === 0 || record === undefined
       ? undefined
       : {
           head: [
@@ -261,7 +302,10 @@ export function renderSummary(outcome: Outcome): string {
             '| --- | --- | --- | --- | --- |',
           ],
           items: claims.map((c) =>
-            claimRow(c, { hasToken: outcome.hasToken ?? true, caller: 'cli' }),
+            claimRow(c, block, record.predicate.evidence, {
+              hasToken: outcome.hasToken ?? true,
+              caller: 'cli',
+            }),
           ),
           more: (n) =>
             `${plural(n, 'more claim is', 'more claims are')} in the record (summary size limit).`,

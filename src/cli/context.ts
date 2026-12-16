@@ -13,6 +13,9 @@
 // With test paths (DRAFT 0.2.0, D.14), the patterns the consumer gave, each changed file one of them
 // matches, by its path or its previous path: the consumer's statement of what a test is, never a
 // guess of the checker's.
+//
+// With commit trailers (DRAFT 0.2.0, D.16), what the commits declare: a session log's link and
+// who they say helped. Printed after the verdict, by trailerContextLines.
 
 import { isTestPath } from '../check/test-paths.js';
 import type { CountedRuns, FileEntry, JunitRecord } from '../check/types.js';
@@ -114,6 +117,70 @@ function fileFlags(record: DunstanRecord): ContextFlag[] {
       flags.push({ kind: 'test_changes_unknown', reason: 'file_list_truncated' });
   }
   return flags;
+}
+
+// With commit trailers (DRAFT 0.2.0, D.16): what the commits declare, one line per distinct value,
+// head commit first and then the others from the newest, printed after the verdict. A trailer is
+// what a commit says of itself: a link is not fetched, a name is not checked, and neither is
+// evidence for any row. Control characters a value holds are printed escaped.
+const TRAILER_KEYS_TEXT = 'Agent-Logs-Url, Co-Authored-By or Assisted-by';
+
+const printable = (text: string) =>
+  text.replace(
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: the characters it escapes
+    /[\u0000-\u001f\u007f-\u009f]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+
+export function trailerContextLines(record: DunstanRecord): string[] {
+  const t = record.predicate.evidence.trailers;
+  if (t === undefined) return [];
+  if (t.status === 'unreadable') return [`commit trailers: unreadable (${t.reason})`];
+  if (t.commits.length === 0) return [`commit trailers: none of ${TRAILER_KEYS_TEXT} declared`];
+  const head = record.predicate.subject.headSha;
+  const ordered = [
+    ...t.commits.filter((c) => c.commit === head),
+    ...t.commits.filter((c) => c.commit !== head).reverse(),
+  ];
+  type Entry =
+    | { kind: 'trailer'; key: string; value: string; note?: string; commits: string[] }
+    | { kind: 'left_out'; commit: string; trailers: number; characters: number };
+  const entries: Entry[] = [];
+  const byValue = new Map<string, Entry & { kind: 'trailer' }>();
+  for (const c of ordered) {
+    for (const tr of c.trailers) {
+      const id = JSON.stringify([tr.key, tr.value, tr.note ?? null]);
+      const seen = byValue.get(id);
+      if (seen !== undefined) {
+        if (!seen.commits.includes(c.commit)) seen.commits.push(c.commit);
+        continue;
+      }
+      const entry = {
+        kind: 'trailer' as const,
+        key: tr.key,
+        value: tr.value,
+        ...(tr.note === undefined ? {} : { note: tr.note }),
+        commits: [c.commit],
+      };
+      byValue.set(id, entry);
+      entries.push(entry);
+    }
+    if (c.leftOut.trailers > 0 || c.leftOut.characters > 0) {
+      entries.push({ kind: 'left_out', commit: c.commit, ...c.leftOut });
+    }
+  }
+  return entries.map((e) => {
+    if (e.kind === 'left_out') {
+      return `commit ${e.commit.slice(0, 12)}: ${e.trailers} trailers left out (over 20), ${e.characters} characters cut (values over 500)`;
+    }
+    const shas = e.commits.map((c) => c.slice(0, 12)).join(', ');
+    const by = `${e.commits.length === 1 ? 'commit' : 'commits'} ${shas}`;
+    if (e.key === 'Agent-Logs-Url') {
+      const what = e.note === undefined ? 'a link the commit declares' : e.note;
+      return `Agent-Logs-Url, declared by ${by} (${what}; not fetched; not evidence): ${printable(e.value)}`;
+    }
+    return `declared authorship, ${by}: ${e.key}: ${printable(e.value)}`;
+  });
 }
 
 const sideText = (s: Side) =>

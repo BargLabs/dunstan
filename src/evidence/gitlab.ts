@@ -39,7 +39,7 @@ import {
   type ReadEvidenceInput,
 } from './github.js';
 import type { GitLabClient, Read } from './http.js';
-import { countJunit, JunitError } from './junit.js';
+import { countJunitWithSkipped, JunitError } from './junit.js';
 import type { Report } from './report.js';
 import { readZipEntry, ZipError } from './zip.js';
 
@@ -710,7 +710,7 @@ async function readTestRecord(
     try {
       const file = readZipEntry(download.body, record.path, client.maxEntryBytes);
       if (file === null) continue;
-      const counts = countJunit(new TextDecoder('utf-8').decode(file));
+      const counts = countJunitWithSkipped(new TextDecoder('utf-8').decode(file));
       // A retried job is a new job with a new id, so the id names the attempt.
       runs.push({ runId: job.id, runAttempt: 1, ...counts });
     } catch (e) {

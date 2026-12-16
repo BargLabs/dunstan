@@ -5,6 +5,7 @@
 import { advisoryDigest, COMPARISON, compareAdvisory, pathsToRead } from '../advisory/advise.js';
 import { EXTRACTOR } from '../advisory/grammar.js';
 import { differsAccuracyFor, precisionFor } from '../advisory/precision.js';
+import { verdictClaims } from '../check/index.js';
 import type { Evidence } from '../check/types.js';
 import { checkReaderClaim } from '../retrieval/reader-claims.js';
 import {
@@ -122,7 +123,12 @@ export function verifyRecord(value: unknown): VerifyResult {
       message: `recorded ${canonicalize((p.claims[at] ?? null) as JsonValue)}, recomputed ${canonicalize((claims[at] ?? null) as JsonValue)}`,
     });
   }
-  differ('/predicate/verdict', p.verdict, overallVerdict(p.block.status as BlockStatus, claims));
+  // A DRAFT block's scan rows (D.15) are recomputed above and left out of the verdict.
+  differ(
+    '/predicate/verdict',
+    p.verdict,
+    overallVerdict(p.block.status as BlockStatus, verdictClaims(claims)),
+  );
   differ(
     '/predicate/digests/claims',
     p.digests.claims,
@@ -182,6 +188,24 @@ export function verifyRecord(value: unknown): VerifyResult {
         compareAdvisory(advisory, evidence, p.subject.repository, pathsAtHead),
       );
     });
+    if (a.workflowRuns !== undefined) {
+      const ids = a.workflowRuns.map((run) => run.runId);
+      differ(
+        '/predicate/advisory/workflowRuns/runIds',
+        ids,
+        [...new Set(ids)].sort((x, y) => x - y),
+      );
+      a.workflowRuns.forEach((run, i) => {
+        if (run.status !== 'ok') return;
+        const consistent =
+          run.total ===
+            run.succeeded + run.skipped + run.failedOrCancelled + run.other + run.incomplete &&
+          run.skippedJobs.length === run.skipped;
+        const coverage = run.skipped > 0 ? 'partial' : run.incomplete > 0 ? 'incomplete' : 'full';
+        differ(`/predicate/advisory/workflowRuns/${i}/counts`, consistent, true);
+        differ(`/predicate/advisory/workflowRuns/${i}/coverage`, run.coverage, coverage);
+      });
+    }
     differ('/predicate/digests/advisory', p.digests.advisory, advisoryDigest(a));
   }
 

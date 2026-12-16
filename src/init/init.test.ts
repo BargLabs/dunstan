@@ -1259,4 +1259,36 @@ describe('the proposed test paths', () => {
     );
     expect(gitlab.ci.join('\n')).not.toContain('test-paths');
   });
+
+  it('deduplicates overlapping Jest and Vitest test-paths patterns into one combined glob', () => {
+    expect(proposedTestPaths(['jest', 'vitest'])).toEqual([
+      '**/__tests__/**',
+      '*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}',
+    ]);
+    expect(proposedTestPaths(['vitest', 'jest'])).toEqual([
+      '*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}',
+      '**/__tests__/**',
+    ]);
+  });
+});
+
+describe('first-time rollout ergonomics (#175, #176)', () => {
+  it('skips CLAUDE.md when it already imports AGENTS.md', () => {
+    for (const line of ['@AGENTS.md\n', '  @./AGENTS.md\n# Local notes\n']) {
+      const plan = planInit(repo({ ...VITEST_REPO, 'CLAUDE.md': line }), VERSION, PIN);
+      expect(change(plan, 'CLAUDE.md')).toEqual({
+        path: 'CLAUDE.md',
+        action: 'skip',
+        reason: 'it imports AGENTS.md',
+      });
+      expect(change(plan, 'AGENTS.md')?.action).toBe('create');
+    }
+  });
+
+  it('surfaces unverifiable-conclusion: neutral in GitHub rollout notes and frames CI JUnit setup as optional step 2', () => {
+    const plan = planInit(repo(VITEST_REPO), VERSION, PIN);
+    expect(plan.notes.join('\n')).toContain('unverifiable-conclusion: neutral');
+    expect(plan.ci.join('\n')).toContain('Optional step 2');
+    expect(plan.ci.join('\n')).toContain('without editing any existing workflow');
+  });
 });

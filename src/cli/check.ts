@@ -71,6 +71,8 @@ export async function check(args: string[], io: CliIo): Promise<number> {
       advisory: { type: 'boolean' },
       'base-tests': { type: 'boolean' },
       'test-paths': { type: 'string', multiple: true },
+      'draft-scans': { type: 'boolean' },
+      trailers: { type: 'boolean' },
       'gitlab-project': { type: 'string' },
       mr: { type: 'string' },
       'gitlab-host': { type: 'string' },
@@ -136,6 +138,8 @@ export async function check(args: string[], io: CliIo): Promise<number> {
     ...(values['test-paths'] === undefined
       ? {}
       : { testPaths: testPathsOption(values['test-paths']) }),
+    ...(values['draft-scans'] === true ? { draftBlocks: true } : {}),
+    ...(values.trailers === true ? { trailers: true } : {}),
   });
   writeFileSync(out, serializeRecord(record));
   io.out(renderRecord(record, { hasToken: client.hasToken, caller: 'cli' }));
@@ -169,6 +173,8 @@ interface CheckValues {
   advisory?: boolean | undefined;
   'base-tests'?: boolean | undefined;
   'test-paths'?: string[] | undefined;
+  'draft-scans'?: boolean | undefined;
+  trailers?: boolean | undefined;
   'gitlab-project'?: string | undefined;
   mr?: string | undefined;
   'gitlab-host'?: string | undefined;
@@ -189,6 +195,8 @@ async function checkGitLab(values: CheckValues, io: CliIo): Promise<number> {
     ['--advisory', values.advisory === true],
     ['--base-tests', values['base-tests'] === true],
     ['--test-paths', values['test-paths'] !== undefined],
+    ['--draft-scans', values['draft-scans'] === true],
+    ['--trailers', values.trailers === true],
   ];
   const named = refused.filter(([, given]) => given).map(([flag]) => flag);
   if (named.length > 0) {

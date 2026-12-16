@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "osv-scanner",
+          "version": "0.0.0-handwritten",
+          "informationUri": "https://example.org/osv-scanner",
+          "rules": [{ "id": "GHSA-xxxx-xxxx-xxxx", "shortDescription": { "text": "an advisory" } }]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "GHSA-xxxx-xxxx-xxxx",
+          "level": "warning",
+          "message": { "text": "Package example-package@1.0.0 is vulnerable" },
+          "locations": [
+            { "physicalLocation": { "artifactLocation": { "uri": "package-lock.json" } } }
+          ]
+        }
+      ]
+    }
+  ]
+}

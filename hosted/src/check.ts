@@ -45,6 +45,9 @@ import {
   type Installation,
   installationActive,
   installationForKey,
+  type KeyGrant,
+  keyCoversRepository,
+  keyLive,
   putRecord,
 } from './store.js';
 import { GuardedTransport, RouteRefused } from './transport.js';
@@ -147,12 +150,32 @@ export function parseCheckRequest(requestBody: string): CheckRequest {
   };
 }
 
-export async function authenticate(request: Request, env: Env): Promise<Installation> {
+// The key a request presents, and what it grants. A key that does not exist, or whose installation
+// is being deleted, gets the one answer every unknown key gets, which says nothing about whether such
+// a key could have worked. A key that exists but has expired (by the Worker's clock) says so.
+export async function authenticate(request: Request, env: Env, now: Date): Promise<KeyGrant> {
   const key = presentedKey(request);
-  const installation = key === null ? null : await installationForKey(env.DB, hashApiKey(key));
-  if (installation === null)
-    throw new HttpError(401, 'unauthorized', 'a valid API key is required');
-  return installation;
+  const grant = key === null ? null : await installationForKey(env.DB, hashApiKey(key));
+  if (grant === null) throw new HttpError(401, 'unauthorized', 'a valid API key is required');
+  if (!keyLive(grant.expiresAt, now)) {
+    throw new HttpError(
+      401,
+      'key_expired',
+      'this API key has expired; write to team@barglabs.ai for another',
+    );
+  }
+  return grant;
+}
+
+// A key bound to one repository is refused for any other, before GitHub is asked about it.
+export function requireRepository(grant: KeyGrant, repository: string): void {
+  if (!keyCoversRepository(grant.repository, repository)) {
+    throw new HttpError(
+      403,
+      'key_not_for_repository',
+      `this API key does not work for ${repository}`,
+    );
+  }
 }
 
 // The status a pull request read that failed answers with: GitHub's own 403 or 404 when the
@@ -259,8 +282,10 @@ function refused(transport: GuardedTransport): HttpError {
 }
 
 export async function handleCheck(request: Request, env: Env, deps: Deps): Promise<Response> {
-  const installation = await authenticate(request, env);
+  const grant = await authenticate(request, env, deps.now());
+  const { installation } = grant;
   const parsed = parseCheckRequest(await readBody(request, MAX_REQUEST_BYTES));
+  requireRepository(grant, parsed.repository);
   const record = await runCheck(env, deps, installation, parsed);
 
   const bytes = serializeRecord(record);
