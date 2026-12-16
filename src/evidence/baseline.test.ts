@@ -118,20 +118,21 @@ describe('countJunitWithSkipped', () => {
 });
 
 describe('readEvidence with base tests', () => {
-  it('off: no baseline, no read at the base, and the 0.1 test record as before', async () => {
+  it('off: no baseline, no read at the base, and the 0.1 test record with its skipped count', async () => {
     const { evidence, requests } = await read(scenario(), false);
     expect(evidence.baseline).toBeUndefined();
     expect(requests.some((q) => q.includes(BASE))).toBe(false);
+    // Spec 0.1.14: the 0.1 section holds each run's skipped test cases too.
     expect(evidence.testRecords).toEqual([
       {
         record: JUNIT,
         status: 'ok',
-        runs: [{ runId: 601, runAttempt: 1, executed: 3, failed: 0 }],
+        runs: [{ runId: 601, runAttempt: 1, executed: 3, skipped: 2, failed: 0 }],
       },
     ]);
   });
 
-  it('on: reads the base commit by the same rule, and keeps skipped out of the 0.1 section', async () => {
+  it('on: reads the base commit by the same rule, and leaves the 0.1 section as it is off', async () => {
     const off = await read(scenario(), false);
     const on = await read(scenario(), true);
     expect(on.evidence.testRecords).toEqual(off.evidence.testRecords);

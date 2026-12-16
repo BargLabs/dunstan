@@ -8028,9 +8028,10 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 
 // src/spec/constants.ts
-var SPEC_VERSION = "0.1.13";
+var SPEC_VERSION = "0.1.14";
 var BLOCK_VERSION = "0.1";
 var SUPPORTED_BLOCK_VERSIONS = [BLOCK_VERSION];
+var DRAFT_BLOCK_VERSION = "0.2-draft";
 var BLOCK_INFO_STRING = "dunstan-handback";
 var STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
 var PREDICATE_TYPE = "https://barglabs.ai/dunstan/record/v0.1";
@@ -8550,6 +8551,20 @@ function countRow(field, declared, evidence, pick) {
   const observed = pick(evidence.runs[0]);
   return observed === declared ? pass("count", field, declared, observed) : fail("count", field, declared, observed, "count_mismatch");
 }
+function testCountRow(field, declared, evidence) {
+  const row = countRow(field, declared, evidence, (run) => run.executed);
+  if (row.reason !== "count_mismatch" || evidence?.status !== "ok") return row;
+  const executed = row.observed;
+  const sums = evidence.runs.map(
+    (run) => run.skipped !== void 0 && run.skipped > 0 && executed + run.skipped === declared
+  );
+  if (sums.every((sum) => sum)) {
+    const skipped = evidence.runs[0].skipped;
+    return pass("count", field, declared, { executed, skipped });
+  }
+  if (sums.some((sum) => sum)) return unverifiable("count", field, declared, "record_ambiguous");
+  return row;
+}
 function producerReason(record, evidence) {
   const files = evidence.files;
   if (files === void 0) return absentSection("files");
@@ -8582,7 +8597,7 @@ function checkTests(block, evidence) {
       return;
     }
     const entry = evidence.testRecords?.find((r) => sameRecord(r.record, record));
-    rows.push(countRow(countField, test.count, entry, (run) => run.executed));
+    rows.push(testCountRow(countField, test.count, entry));
     if (test.failures !== void 0) {
       rows.push(countRow(failuresField, test.failures, entry, (run) => run.failed));
     }
@@ -8691,6 +8706,43 @@ function checkChecks(block, evidence) {
 function checkCounts(block, evidence) {
   return [...checkTests(block, evidence), ...checkChecks(block, evidence)];
 }
+function sameScanRecord(a, b) {
+  return a.kind === b.kind && a.workflow === b.workflow && a.job === b.job && a.artifact === b.artifact && a.path === b.path;
+}
+function toolFindings(run, tool) {
+  const matched = run.tools.filter((t) => t.name === tool);
+  return matched.length === 0 ? null : matched.reduce((sum, t) => sum + t.findings, 0);
+}
+function checkScans(block, evidence) {
+  return (block.scans ?? []).map((scan, i) => {
+    const field = `/scans/${i}/findings`;
+    const declared = scan.findings;
+    if (scan.record.kind !== "sarif") {
+      const reason = scan.record.kind === "local" ? "local_run_not_in_record" : "no_comparable_record_field";
+      return unverifiable("count", field, declared, reason);
+    }
+    const record = scan.record;
+    const producer = producerReason(record, evidence);
+    if (producer !== void 0) return unverifiable("count", field, declared, producer);
+    const entry = evidence.scanRecords?.find((r) => sameScanRecord(r.record, record));
+    if (entry === void 0) {
+      return unverifiable("count", field, declared, absentSection("scanRecords"));
+    }
+    if (entry.status !== "ok") return unverifiable("count", field, declared, unreadReason(entry));
+    if (entry.runs.length === 0) return unverifiable("count", field, declared, "record_not_found");
+    const answers = new Set(entry.runs.map((run) => toolFindings(run, scan.tool)));
+    if (answers.size > 1) return unverifiable("count", field, declared, "record_ambiguous");
+    const observed = [...answers][0];
+    if (observed === null) return unverifiable("count", field, declared, "scan_tool_not_in_record");
+    return observed === declared ? pass("count", field, declared, observed) : fail("count", field, declared, observed, "count_mismatch");
+  });
+}
+function isScanRow(claim) {
+  return claim.field.startsWith("/scans/");
+}
+function verdictClaims(claims) {
+  return claims.filter((c) => !isScanRow(c));
+}
 function checkMergedAt(block, evidence) {
   if (block.mergedAt === void 0) return [];
   const declared = block.mergedAt;
@@ -8733,6 +8785,7 @@ function runChecks(block, evidence, repository) {
     ...checkScope(block, evidence),
     ...checkReferences(block, evidence, repository),
     ...checkCounts(block, evidence),
+    ...checkScans(block, evidence),
     ...checkTime(block, evidence)
   ];
 }
@@ -8891,6 +8944,280 @@ function scanJunit(xml) {
   return { executed, skipped, failed, root };
 }
 
+// src/evidence/sarif.ts
+var MAX_SARIF_BYTES = 8 * 1024 * 1024;
+var MAX_SARIF_DEPTH = 64;
+var MAX_SARIF_RUNS = 100;
+var MAX_SARIF_RESULTS = 1e5;
+var MAX_SARIF_RULE_IDS = 1e3;
+var MAX_SARIF_STRING = 256;
+var LEVELS = ["error", "warning", "note", "none"];
+var SUPPRESSION_STATUSES = ["accepted", "underReview", "rejected"];
+var Refused = class extends Error {
+};
+var refuse = (why) => {
+  throw new Refused(why);
+};
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function countSarif(bytes) {
+  try {
+    return { ok: true, tools: read(bytes) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Refused ? e.message : "not a SARIF 2.1.0 file" };
+  }
+}
+function read(bytes) {
+  if (bytes.length > MAX_SARIF_BYTES) refuse(`larger than ${MAX_SARIF_BYTES} bytes`);
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  prescan(text);
+  const log = JSON.parse(text);
+  if (!isObject(log) || log.version !== "2.1.0" || !Array.isArray(log.runs)) {
+    return refuse('not a JSON object with version "2.1.0" and a runs array');
+  }
+  if (log.runs.length > MAX_SARIF_RUNS) refuse(`more than ${MAX_SARIF_RUNS} runs`);
+  let results = 0;
+  return log.runs.map((run) => {
+    const counted2 = countRun(run, MAX_SARIF_RESULTS - results);
+    results += counted2.read;
+    return counted2.tool;
+  });
+}
+function prescan(text) {
+  const frames = [];
+  let expectKey = false;
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c === 34) {
+      const start = i++;
+      while (i < n) {
+        const d = text.charCodeAt(i);
+        if (d === 92) i += 2;
+        else if (d === 34) break;
+        else i++;
+      }
+      if (i >= n) refuse("an unterminated string");
+      i++;
+      const keys = frames.at(-1);
+      if (expectKey && keys instanceof Set) {
+        const key = JSON.parse(text.slice(start, i));
+        if (keys.has(key)) refuse("an object with two members of one name");
+        keys.add(key);
+      }
+      expectKey = false;
+      continue;
+    }
+    if (c === 123 || c === 91) {
+      frames.push(c === 123 ? /* @__PURE__ */ new Set() : null);
+      if (frames.length > MAX_SARIF_DEPTH) refuse(`nesting deeper than ${MAX_SARIF_DEPTH}`);
+      expectKey = c === 123;
+    } else if (c === 125 || c === 93) {
+      frames.pop();
+      expectKey = false;
+    } else if (c === 44) {
+      expectKey = frames.at(-1) instanceof Set;
+    } else if (c === 58) {
+      expectKey = false;
+    }
+    i++;
+  }
+}
+function recorded(value, what) {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_SARIF_STRING) {
+    return refuse(`${what} is not a string of 1 to ${MAX_SARIF_STRING} characters`);
+  }
+  if (!isWellFormedUtf16(value) || /[\u0000-\u001f\u007f-\u009f]/.test(value)) {
+    refuse(`${what} holds a control character or a lone surrogate`);
+  }
+  return value;
+}
+function countRun(run, room) {
+  if (!isObject(run)) return refuse("a run that is not an object");
+  const tool = run.tool;
+  const driver = isObject(tool) ? tool.driver : void 0;
+  if (!isObject(driver)) return refuse("a run with no tool.driver");
+  const name = recorded(driver.name, "tool.driver.name");
+  const version = driver.version === void 0 ? null : recorded(driver.version, "tool.driver.version");
+  if (!Array.isArray(run.results)) return refuse("a run whose results is not an array");
+  if (run.results.length > room) refuse(`more than ${MAX_SARIF_RESULTS} results`);
+  const byLevel = { error: 0, warning: 0, note: 0, none: 0 };
+  const rules = /* @__PURE__ */ new Map();
+  let findings = 0;
+  for (const result2 of run.results) {
+    if (!isObject(result2)) refuse("a result that is not an object");
+    const r = result2;
+    const level = r.level === void 0 ? "warning" : r.level;
+    if (typeof level !== "string" || !LEVELS.includes(level))
+      refuse("a level SARIF does not define");
+    const ruleId = r.ruleId === void 0 ? null : recorded(r.ruleId, "ruleId");
+    if (suppressed(r.suppressions)) continue;
+    findings++;
+    byLevel[level]++;
+    rules.set(ruleId, (rules.get(ruleId) ?? 0) + 1);
+    if (rules.size > MAX_SARIF_RULE_IDS)
+      refuse(`more than ${MAX_SARIF_RULE_IDS} rule ids in a run`);
+  }
+  const ruleIds = [...rules.entries()].map(([ruleId, count]) => ({ ruleId, count })).sort(
+    (a, b) => a.ruleId === null ? -1 : b.ruleId === null ? 1 : compareCodeUnits(a.ruleId, b.ruleId)
+  );
+  return { tool: { name, version, findings, byLevel, ruleIds }, read: run.results.length };
+}
+function suppressed(suppressions) {
+  if (suppressions === void 0 || suppressions === null) return false;
+  if (!Array.isArray(suppressions)) return refuse("suppressions that are not an array");
+  let accepted = false;
+  for (const s of suppressions) {
+    if (!isObject(s)) refuse("a suppression that is not an object");
+    const given = s.status;
+    const status = given === void 0 ? "accepted" : given;
+    if (typeof status !== "string" || !SUPPRESSION_STATUSES.includes(status)) {
+      refuse("a suppression status SARIF does not define");
+    }
+    if (status === "accepted") accepted = true;
+  }
+  return accepted;
+}
+
+// src/evidence/trailers.ts
+var TRAILER_KEYS = [
+  "Agent-Logs-Url",
+  "Co-Authored-By",
+  "Assisted-by"
+];
+var MAX_TRAILERS = 20;
+var MAX_VALUE_CHARACTERS = 500;
+var GIT_GENERATED = ["Signed-off-by: ", "(cherry picked from commit "];
+var COMMENT = "#";
+var isSpace = (c) => c === " " || c === "	" || c === "\n" || c === "\v" || c === "\f" || c === "\r";
+var isAlnum = (c) => /^[A-Za-z0-9]$/.test(c);
+var isBlank = (line2) => [...line2].every(isSpace);
+function findSeparator(line2) {
+  let whitespace = false;
+  for (let i = 0; i < line2.length; i++) {
+    const c = line2[i];
+    if (c === ":") return i;
+    if (!whitespace && (isAlnum(c) || c === "-")) continue;
+    if (i !== 0 && (c === " " || c === "	")) {
+      whitespace = true;
+      continue;
+    }
+    break;
+  }
+  return -1;
+}
+var trimSpace = (s) => {
+  let a = 0;
+  let b = s.length;
+  while (a < b && isSpace(s[a])) a++;
+  while (b > a && isSpace(s[b - 1])) b--;
+  return s.slice(a, b);
+};
+function unfold(value) {
+  let out = "";
+  let i = 0;
+  while (i < value.length) {
+    const c = value[i++];
+    if (c === "\n") {
+      while (i < value.length && isSpace(value[i])) i++;
+      out += " ";
+    } else out += c;
+  }
+  return trimSpace(out);
+}
+function blockLines(body) {
+  const lines = body.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  let end = lines.length;
+  while (end > 0) {
+    const line2 = lines[end - 1];
+    if (!isBlank(line2) && !line2.startsWith(COMMENT)) break;
+    end--;
+  }
+  let trailerLines2 = 0;
+  let nonTrailerLines = 0;
+  let possibleContinuations = 0;
+  let recognizedPrefix = false;
+  for (let l = end - 1; l >= -1; l--) {
+    const line2 = l < 0 ? "" : lines[l];
+    if (line2.startsWith(COMMENT)) {
+      nonTrailerLines += possibleContinuations;
+      possibleContinuations = 0;
+      continue;
+    }
+    if (isBlank(line2)) {
+      nonTrailerLines += possibleContinuations;
+      const all = trailerLines2 > 0 && nonTrailerLines === 0;
+      const quarter = recognizedPrefix && trailerLines2 * 3 >= nonTrailerLines;
+      return all || quarter ? lines.slice(l + 1, end) : [];
+    }
+    if (GIT_GENERATED.some((p) => line2.startsWith(p))) {
+      trailerLines2++;
+      possibleContinuations = 0;
+      recognizedPrefix = true;
+      continue;
+    }
+    if (findSeparator(line2) >= 1 && !isSpace(line2[0])) {
+      trailerLines2++;
+      possibleContinuations = 0;
+    } else if (isSpace(line2[0])) {
+      possibleContinuations++;
+    } else {
+      nonTrailerLines += 1 + possibleContinuations;
+      possibleContinuations = 0;
+    }
+  }
+  return [];
+}
+function trailerLines(body) {
+  const items = [];
+  let last;
+  for (const line2 of blockLines(body)) {
+    if (last?.trailer === true && isSpace(line2[0])) {
+      last.text += `
+${line2}`;
+      continue;
+    }
+    last = { text: line2, trailer: findSeparator(line2) >= 1 };
+    items.push(last);
+  }
+  return items.filter((item) => !item.text.startsWith(COMMENT) && item.trailer).map((item) => {
+    const at = findSeparator(item.text);
+    return { key: trimSpace(item.text.slice(0, at)), value: unfold(item.text.slice(at + 1)) };
+  });
+}
+function isLink(value) {
+  if (!/^https:\/\/\S+$/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname !== "";
+  } catch {
+    return false;
+  }
+}
+function parseTrailers(body) {
+  const kept = [];
+  const leftOut = { trailers: 0, characters: 0 };
+  for (const { key: written, value: full } of trailerLines(body)) {
+    const key = TRAILER_KEYS.find((k) => k.toLowerCase() === written.toLowerCase());
+    if (key === void 0 || full === "") continue;
+    if (kept.length === MAX_TRAILERS) {
+      leftOut.trailers++;
+      continue;
+    }
+    const points = [...full];
+    const cut = Math.max(0, points.length - MAX_VALUE_CHARACTERS);
+    leftOut.characters += cut;
+    const value = cut === 0 ? full : points.slice(0, MAX_VALUE_CHARACTERS).join("");
+    const trailer = { key, value };
+    if (key === "Agent-Logs-Url" && (cut > 0 || !isLink(full))) trailer.note = "not a link";
+    kept.push(trailer);
+  }
+  return { trailers: kept, leftOut };
+}
+
 // src/evidence/zip.ts
 import { inflateRawSync } from "node:zlib";
 var ZipError = class extends Error {
@@ -9021,18 +9348,18 @@ function second(t) {
   return t.slice(0, 19);
 }
 async function readPullRequest(client, repository, number, options = {}) {
-  const read = await client.read(
+  const read2 = await client.read(
     "pull_request",
     `/repos/${repository}/pulls/${number}`,
     options.record === false ? { record: false } : {}
   );
-  if (!read.ok) {
+  if (!read2.ok) {
     throw new PullRequestUnreadable(
-      `cannot read pull request ${repository}#${number} (${read.error}); no record is written`
+      `cannot read pull request ${repository}#${number} (${read2.error}); no record is written`
     );
   }
   try {
-    const pr = obj(read.json);
+    const pr = obj(read2.json);
     const merged = pr.merged === true;
     const state = str(pr.state);
     if (state !== "open" && state !== "closed") throw new ShapeError();
@@ -9082,13 +9409,13 @@ async function readAllPages(client, kind, pathFor, itemsOf, map, options = {}) {
   const out = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
     const path = pathFor(page);
-    const read = await client.read(kind, path);
-    if (!read.ok && page === 1 && read.status === 404 && options.notFoundIsEmpty === true)
+    const read2 = await client.read(kind, path);
+    if (!read2.ok && page === 1 && read2.status === 404 && options.notFoundIsEmpty === true)
       return [];
-    if (!read.ok) return null;
+    if (!read2.ok) return null;
     let items;
     try {
-      items = itemsOf(read.json).map(map);
+      items = itemsOf(read2.json).map(map);
     } catch (e) {
       if (!(e instanceof ShapeError)) throw e;
       client.markParseError(`GET ${path}`);
@@ -9098,6 +9425,22 @@ async function readAllPages(client, kind, pathFor, itemsOf, map, options = {}) {
     if (items.length < PER_PAGE || options.stop?.(items)) return out;
   }
   return null;
+}
+async function readWorkflowRunJobs(client, repository, runId) {
+  return readAllPages(
+    client,
+    "workflow_runs",
+    (page) => `/repos/${repository}/actions/runs/${runId}/jobs?per_page=${PER_PAGE}&page=${page}`,
+    (json) => arr(obj(json).jobs),
+    (item) => {
+      const job = obj(item);
+      return {
+        name: str(job.name),
+        status: str(job.status),
+        conclusion: strOrNull(job.conclusion)
+      };
+    }
+  );
 }
 var FILE_STATUSES = /* @__PURE__ */ new Set([
   "added",
@@ -9152,7 +9495,7 @@ async function readClosingReferences(client, repository, number) {
   let after = null;
   for (let page = 1; page <= MAX_PAGES; page++) {
     const locator = `POST /graphql repository(${repository}).pullRequest(${number}).closingIssuesReferences${after === null ? "" : `(after:${after})`}`;
-    const read = await client.read("closing_references", "/graphql", {
+    const read2 = await client.read("closing_references", "/graphql", {
       method: "POST",
       locator,
       requestBody: JSON.stringify({
@@ -9160,9 +9503,9 @@ async function readClosingReferences(client, repository, number) {
         variables: { owner, name, number, after }
       })
     });
-    if (!read.ok) return unreadable("closing_references");
+    if (!read2.ok) return unreadable("closing_references");
     try {
-      const body = obj(read.json);
+      const body = obj(read2.json);
       if (body.errors !== void 0 && body.errors !== null) throw new ShapeError();
       const pr = obj(obj(obj(body.data).repository).pullRequest);
       const connection = pr.closingIssuesReferences;
@@ -9255,14 +9598,14 @@ async function readGraphqlPages(client, kind, locator, query, variables, budget,
   let after = null;
   for (let n = 1; n <= budget; n++) {
     const at = `${locator}${after === null ? "" : `(after:${after})`}`;
-    const read = await client.read(kind, "/graphql", {
+    const read2 = await client.read(kind, "/graphql", {
       method: "POST",
       locator: at,
       requestBody: JSON.stringify({ query, variables: { ...variables, after } })
     });
-    if (!read.ok) return unreadable(kind);
+    if (!read2.ok) return unreadable(kind);
     try {
-      const body = obj(read.json);
+      const body = obj(read2.json);
       if (body.errors !== void 0 && body.errors !== null) throw new ShapeError();
       const answer = page(obj(body.data));
       if ("unpopulated" in answer) return { status: "unpopulated", field: answer.unpopulated };
@@ -9281,7 +9624,7 @@ async function readGraphqlPages(client, kind, locator, query, variables, budget,
 }
 async function readCloseBase(client, repository, number) {
   const { owner, name } = splitRepo(repository);
-  const read = await readGraphqlPages(
+  const read2 = await readGraphqlPages(
     client,
     "pull_request_commits",
     `POST /graphql repository(${repository}).pullRequest(${number}).commits`,
@@ -9304,14 +9647,63 @@ async function readCloseBase(client, repository, number) {
       };
     }
   );
-  if (read.status !== "ok") return read;
-  const commits = [...new Set(read.items)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-  if (commits.length < read.head.total) return unreadable("pull_request_commits");
+  if (read2.status !== "ok") return read2;
+  const commits = [...new Set(read2.items)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  if (commits.length < read2.head.total) return unreadable("pull_request_commits");
   return {
     status: "ok",
-    baseRef: read.head.baseRef,
-    defaultBranch: read.head.defaultBranch,
+    baseRef: read2.head.baseRef,
+    defaultBranch: read2.head.defaultBranch,
     commits
+  };
+}
+var COMMIT_TRAILERS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(first: 100, after: $after) {
+        totalCount
+        nodes { commit { oid messageBody } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}`;
+async function readCommitTrailers(client, repository, number) {
+  const { owner, name } = splitRepo(repository);
+  const unreadable2 = (reason) => ({
+    status: "unreadable",
+    source: "pull_request_commits",
+    reason
+  });
+  const read2 = await readGraphqlPages(
+    client,
+    "pull_request_commits",
+    `POST /graphql repository(${repository}).pullRequest(${number}).commits.messageBody`,
+    COMMIT_TRAILERS_QUERY,
+    { owner, name, number },
+    MAX_PAGES,
+    (data) => {
+      const commits = obj(obj(obj(data.repository).pullRequest).commits);
+      return {
+        head: { total: int(commits.totalCount) },
+        items: arr(commits.nodes).map((node) => {
+          const commit = obj(obj(node).commit);
+          return { oid: commitOid(commit.oid), body: str(commit.messageBody) };
+        }),
+        pageInfo: commits.pageInfo
+      };
+    }
+  );
+  if (read2.status !== "ok") return unreadable2("read_failed");
+  const bodies = /* @__PURE__ */ new Map();
+  for (const { oid, body } of read2.items) if (!bodies.has(oid)) bodies.set(oid, body);
+  if (bodies.size < read2.head.total) return unreadable2("commits_short_of_total");
+  return {
+    status: "ok",
+    commits: [...bodies].flatMap(([oid, body]) => {
+      const parsed = parseTrailers(body);
+      return parsed.trailers.length === 0 ? [] : [{ commit: oid, ...parsed }];
+    })
   };
 }
 var TARGET_TYPES = {
@@ -9340,7 +9732,7 @@ function closeEvent(node) {
 async function readCloseTarget(client, ref) {
   const [repo, num] = ref.split("#");
   const { owner, name } = splitRepo(repo);
-  const read = await readGraphqlPages(
+  const read2 = await readGraphqlPages(
     client,
     "issue",
     `POST /graphql repository(${repo}).issueOrPullRequest(${num}).timelineItems(CLOSED_EVENT)`,
@@ -9363,8 +9755,8 @@ async function readCloseTarget(client, ref) {
       };
     }
   );
-  if (read.status !== "ok") return { ref, ...read };
-  return { ref, status: "ok", ...read.head, events: read.items };
+  if (read2.status !== "ok") return { ref, ...read2 };
+  return { ref, status: "ok", ...read2.head, events: read2.items };
 }
 function closeTargets(block, repository, closing, references) {
   if (closing?.status !== "ok") return [];
@@ -9384,9 +9776,9 @@ function closeTargets(block, repository, closing, references) {
 }
 async function readCloseEvents(client, repository, number, targets) {
   const pullRequest = await readCloseBase(client, repository, number);
-  const read = [];
-  for (const target of targets) read.push(await readCloseTarget(client, target));
-  return { pullRequest, targets: read };
+  const read2 = [];
+  for (const target of targets) read2.push(await readCloseTarget(client, target));
+  return { pullRequest, targets: read2 };
 }
 var PATH_QUERY = `query($owner: String!, $name: String!, $expression: String!) {
   repository(owner: $owner, name: $name) {
@@ -9407,13 +9799,13 @@ async function readPathObjects(client, input2) {
       out.push({ path, status: "unreadable" });
       continue;
     }
-    const read = await client.read("path", "/graphql", {
+    const read2 = await client.read("path", "/graphql", {
       method: "POST",
       locator: `POST /graphql repository(${input2.repository}).object(${expression}).__typename`,
       requestBody: JSON.stringify({ query: PATH_QUERY, variables: { owner, name, expression } }),
       record: false
     });
-    out.push(read.ok ? { path, ...pathObjectOf(read.json) } : { path, status: "unreadable" });
+    out.push(read2.ok ? { path, ...pathObjectOf(read2.json) } : { path, status: "unreadable" });
   }
   return out;
 }
@@ -9431,8 +9823,8 @@ function pathObjectOf(json) {
     return { status: "unreadable" };
   }
 }
-function isNotFound(read) {
-  return !read.ok && (read.status === 404 || read.status === 410);
+function isNotFound(read2) {
+  return !read2.ok && (read2.status === 404 || read2.status === 410);
 }
 var ISSUE_REF = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$/;
 function answeredIssue(json) {
@@ -9455,10 +9847,10 @@ function answeredIssue(json) {
 }
 async function isAncestor(client, repository, base, head) {
   const path = `/repos/${repository}/compare/${base}...${head}?per_page=1`;
-  const read = await client.read("compare", path);
-  if (!read.ok) return null;
+  const read2 = await client.read("compare", path);
+  if (!read2.ok) return null;
   try {
-    return int(obj(read.json).behind_by) === 0;
+    return int(obj(read2.json).behind_by) === 0;
   } catch (e) {
     if (!(e instanceof ShapeError)) throw e;
     client.markParseError(`GET ${path}`);
@@ -9493,18 +9885,18 @@ async function readReferences(client, block, repository, headSha, closing) {
         continue;
       }
       const path = `/repos/${repo}/issues/${num}`;
-      const read2 = await client.read("issue", path);
-      if (isNotFound(read2)) {
+      const read3 = await client.read("issue", path);
+      if (isNotFound(read3)) {
         out.push({ kind: "issue", ref: ref2, status: "ok", exists: false });
         continue;
       }
-      if (!read2.ok) {
+      if (!read3.ok) {
         out.push({ kind: "issue", ref: ref2, ...unreadable("issue") });
         continue;
       }
       let answered;
       try {
-        answered = answeredIssue(read2.json);
+        answered = answeredIssue(read3.json);
       } catch (e) {
         if (!(e instanceof ShapeError)) throw e;
         client.markParseError(`GET ${path}`);
@@ -9520,12 +9912,12 @@ async function readReferences(client, block, repository, headSha, closing) {
     const key = `commit:${ref}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const read = await client.read("commit", `/repos/${repository}/git/commits/${ref}`);
-    if (isNotFound(read)) {
+    const read2 = await client.read("commit", `/repos/${repository}/git/commits/${ref}`);
+    if (isNotFound(read2)) {
       out.push({ kind: "commit", ref, status: "ok", exists: false, reachableFromHead: false });
       continue;
     }
-    if (!read.ok) {
+    if (!read2.ok) {
       out.push({ kind: "commit", ref, ...unreadable("commit") });
       continue;
     }
@@ -9618,24 +10010,46 @@ function withinLatestAttempt(jobs, run, createdAt) {
     (job) => (job.attempt === null || job.attempt <= run.attempt) && job.startedAt !== null && job.completedAt !== null && second(job.startedAt) <= created && created <= second(job.completedAt)
   );
 }
-function counted(read) {
-  const { record: _, ...side2 } = read;
+function counted(read2) {
+  const { record: _, ...side2 } = read2;
   return side2;
 }
-function withoutSkipped(read) {
-  if (read.status !== "ok") return read;
+function testRecordEntry(read2) {
+  if (read2.status !== "ok") return read2;
   return {
-    record: read.record,
+    record: read2.record,
     status: "ok",
-    runs: read.runs.map((r) => ({
+    runs: read2.runs.map((r) => ({
       runId: r.runId,
       runAttempt: r.runAttempt,
       executed: r.executed,
+      skipped: r.skipped,
       failed: r.failed
     }))
   };
 }
 async function readCountedRuns(client, repository, record, headCommit, observed) {
+  const side2 = await readCandidateFiles(
+    client,
+    repository,
+    record,
+    headCommit,
+    (file) => countJunitWithSkipped(new TextDecoder("utf-8").decode(file)),
+    observed
+  );
+  return { record, ...side2 };
+}
+var SarifFileError = class extends Error {
+};
+async function readScanRecord(client, repository, record, headCommit) {
+  const side2 = await readCandidateFiles(client, repository, record, headCommit, (file) => {
+    const counted2 = countSarif(file);
+    if (!counted2.ok) throw new SarifFileError(counted2.error);
+    return { tools: counted2.tools };
+  });
+  return { record, ...side2 };
+}
+async function readCandidateFiles(client, repository, record, headCommit, count, observed) {
   const workflowFile = record.workflow.split("/").at(-1);
   const runsPath = (page) => `/repos/${repository}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?head_sha=${headCommit}&per_page=${PER_PAGE}&page=${page}`;
   const listed2 = await readAllPages(
@@ -9657,7 +10071,7 @@ async function readCountedRuns(client, repository, record, headCommit, observed)
     // No workflow with that file name: there is no run, so no candidate run.
     { notFoundIsEmpty: true }
   );
-  if (listed2 === null) return { record, ...unreadable("workflow_runs") };
+  if (listed2 === null) return unreadable("workflow_runs");
   if (observed !== void 0) {
     observed.runsNotCompleted = listed2.filter(
       (r) => r.path.replace(/@.*$/, "") === record.workflow && !r.completed
@@ -9685,7 +10099,7 @@ async function readCountedRuns(client, repository, record, headCommit, observed)
         };
       }
     );
-    if (jobs === null) return { record, ...unreadable("workflow_runs") };
+    if (jobs === null) return unreadable("workflow_runs");
     const named = jobs.filter((j) => j.name === record.job);
     if (named.length === 0) continue;
     const artifacts = await readAllPages(
@@ -9703,32 +10117,34 @@ async function readCountedRuns(client, repository, record, headCommit, observed)
         };
       }
     );
-    if (artifacts === null) return { record, ...unreadable("workflow_runs") };
+    if (artifacts === null) return unreadable("workflow_runs");
     const uploaded = artifacts.filter((a) => a.name === record.artifact).sort((a, b) => a.id - b.id);
     if (uploaded.length === 0) continue;
-    if (uploaded.some((a) => a.createdAt === null)) return { record, ...unreadable("artifact") };
+    if (uploaded.some((a) => a.createdAt === null)) return unreadable("artifact");
     const latest = uploaded.filter((a) => withinLatestAttempt(named, run, a.createdAt));
-    if (latest.length !== 1) return { record, ...unreadable("artifact") };
+    if (latest.length !== 1) return unreadable("artifact");
     const artifact = latest[0];
-    if (artifact.expired) return { record, ...unreadable("artifact") };
+    if (artifact.expired) return unreadable("artifact");
     const zipPath = `/repos/${repository}/actions/artifacts/${artifact.id}/zip`;
     const download = await client.read("artifact", zipPath, {
       json: false,
       locatorSuffix: `#${record.path}`
     });
-    if (!download.ok) return { record, ...unreadable("artifact") };
+    if (!download.ok) return unreadable("artifact");
     try {
       const file = readZipEntry(download.body, record.path, client.maxEntryBytes);
       if (file === null) continue;
-      const counts = countJunitWithSkipped(new TextDecoder("utf-8").decode(file));
+      const counts = count(file);
       runs.push({ runId: run.id, runAttempt: run.attempt, ...counts });
     } catch (e) {
-      if (!(e instanceof ZipError || e instanceof JunitError)) throw e;
+      if (!(e instanceof ZipError || e instanceof JunitError || e instanceof SarifFileError)) {
+        throw e;
+      }
       client.markParseError(`GET ${zipPath}#${record.path}`);
-      return { record, ...unreadable("artifact") };
+      return unreadable("artifact");
     }
   }
-  return { record, status: "ok", runs: runs.sort((a, b) => a.runId - b.runId) };
+  return { status: "ok", runs: runs.sort((a, b) => a.runId - b.runId) };
 }
 function mapDeployment(item) {
   const d = obj(item);
@@ -9840,15 +10256,32 @@ async function readEvidence(client, input2) {
       const baseline = input2.baseTests === true ? { baseSha: input2.pullRequest.baseSha ?? null, testRecords: [] } : void 0;
       for (const record of records.values()) {
         const head = await readCountedRuns(client, repository, record, block.headCommit);
-        evidence.testRecords.push(withoutSkipped(head));
+        evidence.testRecords.push(testRecordEntry(head));
         if (baseline === void 0) continue;
         const base = baseline.baseSha === null ? { record, status: "unpopulated", field: "base.sha" } : await readCountedRuns(client, repository, record, baseline.baseSha);
         baseline.testRecords.push({ record, head: counted(head), base: counted(base) });
       }
       if (baseline !== void 0) evidence.baseline = baseline;
     }
+    const scanRecords = /* @__PURE__ */ new Map();
+    for (const scan of block.scans ?? []) {
+      if (scan.record.kind !== "sarif") continue;
+      const record = scan.record;
+      scanRecords.set(canonicalize(record), record);
+    }
+    if (scanRecords.size > 0) {
+      evidence.scanRecords = [];
+      for (const record of scanRecords.values()) {
+        evidence.scanRecords.push(
+          await readScanRecord(client, repository, record, block.headCommit)
+        );
+      }
+    }
     if (block.deployedAt !== void 0) {
       evidence.deployments = [await readDeployments(client, repository, pr, block.deployedAt)];
+    }
+    if (input2.trailers === true) {
+      evidence.trailers = await readCommitTrailers(client, repository, pr.number);
     }
   }
   evidence.sources = client.sortedSources();
@@ -9858,7 +10291,7 @@ async function readEvidence(client, input2) {
 // src/record/checker.ts
 import { readFileSync } from "node:fs";
 var CHECKER_NAME = "dunstan";
-var CHECKER_VERSION = "0.1.26";
+var CHECKER_VERSION = "0.1.27";
 function checkerIdentity(artifact) {
   return {
     name: CHECKER_NAME,
@@ -9917,46 +10350,46 @@ var ForgeClient = class {
     const locator = options.locator ?? `${method} ${path}${options.locatorSuffix ?? ""}`;
     const budget = kind === "artifact" ? this.maxArchiveBytes : MAX_BODY_BYTES;
     const result2 = await this.#fetchWithRetry(method, path, options.requestBody, locator, budget);
-    let read;
+    let read2;
     if (result2.kind === "network") {
-      read = { ok: false, status: null, error: "network", body: EMPTY };
+      read2 = { ok: false, status: null, error: "network", body: EMPTY };
     } else if (result2.body === null) {
       const failed = result2.status < 200 || result2.status > 299;
-      read = {
+      read2 = {
         ok: false,
         status: result2.status,
         error: failed ? `http_${result2.status}` : "parse",
         body: EMPTY
       };
     } else if (result2.status < 200 || result2.status > 299) {
-      read = {
+      read2 = {
         ok: false,
         status: result2.status,
         error: `http_${result2.status}`,
         body: result2.body
       };
     } else if (options.json === false) {
-      read = { ok: true, status: result2.status, body: result2.body, json: null };
+      read2 = { ok: true, status: result2.status, body: result2.body, json: null };
     } else {
       try {
         const json = JSON.parse(new TextDecoder().decode(result2.body));
-        read = { ok: true, status: result2.status, body: result2.body, json };
+        read2 = { ok: true, status: result2.status, body: result2.body, json };
       } catch {
-        read = { ok: false, status: result2.status, error: "parse", body: result2.body };
+        read2 = { ok: false, status: result2.status, error: "parse", body: result2.body };
       }
     }
     if (options.record !== false && kind !== "path") {
       const source = {
         kind,
         locator,
-        sha256: sha256Hex(read.body),
+        sha256: sha256Hex(read2.body),
         readAt: this.#now().toISOString()
       };
       if (result2.kind === "response" && result2.etag !== null) source.etag = result2.etag;
-      if (!read.ok) source.error = read.error;
+      if (!read2.ok) source.error = read2.error;
       this.sources.set(locator, source);
     }
-    return read;
+    return read2;
   }
   // A read the caller found unusable after it succeeded (a body of the wrong shape) is recorded as a
   // parse failure, so the source entry agrees with the section's unreadable status.
@@ -10096,19 +10529,19 @@ async function reportFromComment(client, repository, number, login) {
         `cannot list comments on ${repository}#${number} (more than ${MAX_PAGES} pages)`
       );
     }
-    const read = await client.read(
+    const read2 = await client.read(
       "pull_request",
       `/repos/${repository}/issues/${number}/comments?per_page=${PER_PAGE}&page=${page}`,
       { record: false }
     );
-    if (!read.ok) {
+    if (!read2.ok) {
       throw new ReportUnavailable(
-        `cannot list comments on ${repository}#${number} (${read.error})`
+        `cannot list comments on ${repository}#${number} (${read2.error})`
       );
     }
-    if (!Array.isArray(read.json))
+    if (!Array.isArray(read2.json))
       throw new ReportUnavailable("comments answered in an unexpected shape");
-    for (const item of read.json) {
+    for (const item of read2.json) {
       const user = item.user;
       if (typeof user?.login !== "string" || user.login.toLowerCase() !== login.toLowerCase())
         continue;
@@ -10118,7 +10551,7 @@ async function reportFromComment(client, repository, number, login) {
         latest = { id, createdAt, body: typeof item.body === "string" ? item.body : "" };
       }
     }
-    if (read.json.length < PER_PAGE) break;
+    if (read2.json.length < PER_PAGE) break;
   }
   if (latest === void 0) {
     throw new ReportUnavailable(`${login} has no comment on ${repository}#${number}`);
@@ -10862,7 +11295,7 @@ function adviseClaims(proposed, evidence, repository, pathsAtHead = []) {
   }
   return out;
 }
-function advisorySection(proposed, evidence, repository, answered) {
+function advisorySection(proposed, evidence, repository, answered, workflowRuns = [], workflowRunsTruncated = false) {
   const pathsAtHead = answersFor(pathsToRead(proposed, evidence, repository), answered);
   return {
     extractor: { version: EXTRACTOR.version, digest: { sha256: EXTRACTOR.digest.sha256 } },
@@ -10870,6 +11303,7 @@ function advisorySection(proposed, evidence, repository, answered) {
     precision: precisionFor(EXTRACTOR.digest.sha256),
     differsAccuracy: differsAccuracyFor(EXTRACTOR.digest.sha256, COMPARISON.version),
     pathsAtHead,
+    ...workflowRuns.length > 0 || workflowRunsTruncated ? { workflowRuns: [...workflowRuns], workflowRunsTruncated } : {},
     advisories: adviseClaims(proposed, evidence, repository, pathsAtHead)
   };
 }
@@ -11677,6 +12111,56 @@ function extractClaims(report) {
   return out;
 }
 
+// src/advisory/workflow-runs.ts
+var MAX_CITED_RUNS = 20;
+function citedWorkflowRunIds(text, repository) {
+  const found = /* @__PURE__ */ new Set();
+  const urlPattern = /https?:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})\/actions\/runs\/([1-9][0-9]{8,})(?:\/|\b)/gi;
+  for (const match of text.matchAll(urlPattern)) {
+    if (`${match[1]}/${match[2]}`.toLowerCase() !== repository.toLowerCase()) continue;
+    const id = Number(match[3]);
+    if (Number.isSafeInteger(id)) found.add(id);
+  }
+  for (const pattern of [
+    /\bworkflow\s+run(?:\s+id)?\s*[:#]?\s*([1-9][0-9]{8,})\b/gi,
+    /\brun\s+#?([1-9][0-9]{8,})\b/gi
+  ]) {
+    for (const match of text.matchAll(pattern)) {
+      const id = Number(match[1]);
+      if (Number.isSafeInteger(id)) found.add(id);
+    }
+  }
+  const ids = [...found].sort((a, b) => a - b);
+  return { ids: ids.slice(0, MAX_CITED_RUNS), truncated: ids.length > MAX_CITED_RUNS };
+}
+function summarizeWorkflowRun(runId, jobs) {
+  const skippedJobs = jobs.filter((job) => job.status === "completed" && job.conclusion === "skipped").map((job) => job.name);
+  const succeeded = jobs.filter(
+    (job) => job.status === "completed" && job.conclusion === "success"
+  ).length;
+  const failedOrCancelled = jobs.filter(
+    (job) => job.status === "completed" && (job.conclusion === "failure" || job.conclusion === "cancelled")
+  ).length;
+  const incomplete = jobs.filter(
+    (job) => job.status !== "completed" || job.conclusion === null
+  ).length;
+  const other = jobs.filter(
+    (job) => job.status === "completed" && job.conclusion !== null && !["success", "skipped", "failure", "cancelled"].includes(job.conclusion)
+  ).length;
+  return {
+    runId,
+    status: "ok",
+    total: jobs.length,
+    succeeded,
+    skipped: skippedJobs.length,
+    failedOrCancelled,
+    other,
+    incomplete,
+    skippedJobs: skippedJobs.sort(),
+    coverage: skippedJobs.length > 0 ? "partial" : incomplete > 0 ? "incomplete" : "full"
+  };
+}
+
 // src/evidence/gitlab.ts
 var SEGMENT = "[A-Za-z0-9_][A-Za-z0-9._-]{0,254}";
 var FULL_PATH = `${SEGMENT}(?:/${SEGMENT}){0,19}/[A-Za-z0-9._-]{1,255}`;
@@ -12346,6 +12830,9 @@ function recordBlock(extract) {
       };
   }
 }
+function isDraftBlock(block) {
+  return block.status === "found" && block.value.dunstan === DRAFT_BLOCK_VERSION;
+}
 function claimsFor(block, evidence, repository) {
   return block.status === "found" ? runChecks(block.value, evidence, repository) : [];
 }
@@ -12379,7 +12866,14 @@ function buildRecord(input2) {
   if (input2.forge !== void 0) subject.forge = { kind: input2.forge.kind, host: input2.forge.host };
   const claims = claimsFor(block, evidence, repository);
   const readerClaims = input2.readerClaims?.map((c) => readReaderClaim(c, evidence, repository));
-  const advisory = input2.advisory === void 0 ? void 0 : advisorySection(input2.advisory, evidence, repository, input2.pathsAtHead ?? []);
+  const advisory = input2.advisory === void 0 ? void 0 : advisorySection(
+    input2.advisory,
+    evidence,
+    repository,
+    input2.pathsAtHead ?? [],
+    input2.workflowRuns ?? [],
+    input2.workflowRunsTruncated ?? false
+  );
   const record = {
     _type: STATEMENT_TYPE,
     subject: statementSubjects(block, subject),
@@ -12392,7 +12886,7 @@ function buildRecord(input2) {
       subject,
       evidence,
       claims,
-      verdict: overallVerdict(block.status, claims),
+      verdict: overallVerdict(block.status, verdictClaims(claims)),
       digests: {
         claims: claimsDigest(claims),
         evidence: evidenceDigest(evidence)
@@ -12401,16 +12895,18 @@ function buildRecord(input2) {
       assurance: input2.assurance ?? { status: "unsigned", issuer: "self-generated" }
     }
   };
+  const scans = isDraftBlock(block) || evidence.scanRecords !== void 0;
+  const draftEvidence = evidence.baseline !== void 0 || evidence.testPaths !== void 0 || evidence.trailers !== void 0;
   if (input2.forge !== void 0) {
-    if (readerClaims !== void 0 || advisory !== void 0 || evidence.baseline !== void 0 || evidence.testPaths !== void 0) {
+    if (readerClaims !== void 0 || advisory !== void 0 || draftEvidence || scans) {
       throw new Error(
-        "a GitLab record carries no reader claims, advisories, baseline or test paths in this draft"
+        "a GitLab record carries no reader claims, advisories, baseline, test paths, trailers or scans in this draft"
       );
     }
     record.predicateType = GITLAB_PREDICATE_TYPE;
     record.predicate.spec = GITLAB_SPEC_VERSION;
   }
-  if (readerClaims !== void 0 || advisory !== void 0 || evidence.baseline !== void 0 || evidence.testPaths !== void 0) {
+  if (readerClaims !== void 0 || advisory !== void 0 || draftEvidence || scans) {
     record.predicateType = DRAFT_PREDICATE_TYPE;
     record.predicate.spec = DRAFT_SPEC_VERSION;
   }
@@ -12611,7 +13107,7 @@ var FILES = { "handback-block-0.1.schema.json": `{
     }
   }
 }
-`, "record-0.1.schema.json": '{\n  "$schema": "https://json-schema.org/draft/2020-12/schema",\n  "$id": "https://barglabs.ai/dunstan/spec/schema/record-0.1.schema.json",\n  "title": "Dunstan record, v0.1",\n  "description": "An in-toto Statement v1 whose predicate records one check of a handback block against the record. See spec/claim-format.md.",\n  "type": "object",\n  "required": ["_type", "subject", "predicateType", "predicate"],\n  "additionalProperties": false,\n  "properties": {\n    "_type": { "const": "https://in-toto.io/Statement/v1" },\n    "subject": {\n      "type": "array",\n      "minItems": 1,\n      "maxItems": 2,\n      "prefixItems": [{ "$ref": "#/$defs/commitSubject" }, { "$ref": "#/$defs/blockSubject" }],\n      "items": false\n    },\n    "predicateType": { "const": "https://barglabs.ai/dunstan/record/v0.1" },\n    "predicate": { "$ref": "#/$defs/predicate" }\n  },\n  "allOf": [\n    {\n      "if": {\n        "properties": {\n          "predicate": {\n            "properties": { "block": { "properties": { "status": { "const": "found" } } } }\n          }\n        }\n      },\n      "then": { "properties": { "subject": { "minItems": 2 } } },\n      "else": { "properties": { "subject": { "maxItems": 1 } } }\n    }\n  ],\n  "$defs": {\n    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },\n    "commitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },\n    "repository": {\n      "description": "owner/repo",\n      "type": "string",\n      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"\n    },\n    "issueRef": {\n      "description": "owner/repo#N, always fully qualified in evidence.",\n      "type": "string",\n      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$"\n    },\n    "timestamp": {\n      "type": "string",\n      "format": "date-time",\n      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\\\.[0-9]+)?Z$"\n    },\n    "sourceKind": {\n      "enum": [\n        "pull_request",\n        "pull_request_files",\n        "pull_request_commits",\n        "closing_references",\n        "repository",\n        "issue",\n        "commit",\n        "compare",\n        "check_runs",\n        "workflow_runs",\n        "artifact",\n        "deployments"\n      ]\n    },\n    "commitSubject": {\n      "type": "object",\n      "required": ["name", "digest"],\n      "additionalProperties": false,\n      "properties": {\n        "name": {\n          "type": "string",\n          "pattern": "^git\\\\+https://github\\\\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}@[0-9a-f]{40}$"\n        },\n        "digest": {\n          "type": "object",\n          "required": ["gitCommit"],\n          "additionalProperties": false,\n          "properties": { "gitCommit": { "$ref": "#/$defs/commitSha" } }\n        }\n      }\n    },\n    "blockSubject": {\n      "type": "object",\n      "required": ["name", "digest"],\n      "additionalProperties": false,\n      "properties": {\n        "name": { "const": "handback-block" },\n        "digest": {\n          "type": "object",\n          "required": ["sha256"],\n          "additionalProperties": false,\n          "properties": { "sha256": { "$ref": "#/$defs/sha256" } }\n        }\n      }\n    },\n    "predicate": {\n      "type": "object",\n      "required": [\n        "spec",\n        "checker",\n        "report",\n        "block",\n        "subject",\n        "evidence",\n        "claims",\n        "verdict",\n        "digests",\n        "rerun",\n        "assurance"\n      ],\n      "additionalProperties": false,\n      "properties": {\n        "spec": {\n          "description": "The spec version the checker implements, semver.",\n          "type": "string",\n          "pattern": "^0\\\\.1\\\\.(?:0|[1-9][0-9]*)$"\n        },\n        "checker": {\n          "type": "object",\n          "required": ["name", "version", "digest"],\n          "additionalProperties": false,\n          "properties": {\n            "name": { "type": "string", "minLength": 1, "maxLength": 214 },\n            "version": { "type": "string", "minLength": 1, "maxLength": 100 },\n            "digest": {\n              "type": "object",\n              "required": ["sha256"],\n              "additionalProperties": false,\n              "properties": { "sha256": { "$ref": "#/$defs/sha256" } }\n            }\n          }\n        },\n        "report": {\n          "description": "The report\'s digest and where it was read. Never its text.",\n          "type": "object",\n          "required": ["sha256", "source"],\n          "additionalProperties": false,\n          "properties": {\n            "sha256": { "$ref": "#/$defs/sha256" },\n            "source": {\n              "type": "object",\n              "required": ["kind", "locator"],\n              "additionalProperties": false,\n              "properties": {\n                "kind": { "enum": ["pr-body", "pr-comment", "file", "stdin", "api"] },\n                "locator": { "type": "string", "minLength": 1, "maxLength": 2000 }\n              }\n            }\n          }\n        },\n        "block": { "$ref": "#/$defs/block" },\n        "subject": {\n          "type": "object",\n          "required": ["repository", "pullRequest", "headSha", "mergeSha"],\n          "additionalProperties": false,\n          "properties": {\n            "repository": { "$ref": "#/$defs/repository" },\n            "pullRequest": { "type": "integer", "minimum": 1 },\n            "headSha": { "$ref": "#/$defs/commitSha" },\n            "mergeSha": {\n              "oneOf": [{ "$ref": "#/$defs/commitSha" }, { "type": "null" }]\n            }\n          }\n        },\n        "evidence": { "$ref": "#/$defs/evidence" },\n        "claims": {\n          "type": "array",\n          "items": { "$ref": "#/$defs/claim" }\n        },\n        "verdict": { "$ref": "#/$defs/verdict" },\n        "digests": {\n          "type": "object",\n          "required": ["claims", "evidence"],\n          "additionalProperties": false,\n          "properties": {\n            "claims": { "$ref": "#/$defs/sha256" },\n            "evidence": { "$ref": "#/$defs/sha256" }\n          }\n        },\n        "rerun": {\n          "type": "object",\n          "required": ["offline", "online"],\n          "additionalProperties": false,\n          "properties": {\n            "offline": { "type": "string", "minLength": 1, "maxLength": 2000 },\n            "online": { "type": "string", "minLength": 1, "maxLength": 2000 }\n          }\n        },\n        "assurance": {\n          "oneOf": [\n            {\n              "type": "object",\n              "required": ["status", "issuer"],\n              "additionalProperties": false,\n              "properties": {\n                "status": { "const": "unsigned" },\n                "issuer": { "const": "self-generated" }\n              }\n            },\n            {\n              "type": "object",\n              "required": ["status", "issuer", "keyFingerprint"],\n              "additionalProperties": false,\n              "properties": {\n                "status": { "const": "signed" },\n                "issuer": { "type": "string", "minLength": 1, "maxLength": 320 },\n                "keyFingerprint": { "type": "string", "pattern": "^SHA256:[A-Za-z0-9+/]{43}$" }\n              }\n            }\n          ]\n        }\n      }\n    },\n    "verdict": { "enum": ["pass", "fail", "unverifiable"] },\n    "blockError": {\n      "type": "object",\n      "required": ["code"],\n      "additionalProperties": false,\n      "properties": {\n        "code": {\n          "enum": [\n            "unterminated_fence",\n            "invalid_json",\n            "duplicate_member",\n            "unsupported_version",\n            "schema_violation"\n          ]\n        },\n        "pointer": { "type": "string", "pattern": "^(?:/.*)?$" },\n        "keyword": { "type": "string", "minLength": 1 }\n      }\n    },\n    "block": {\n      "oneOf": [\n        {\n          "type": "object",\n          "required": ["status", "sha256", "value"],\n          "additionalProperties": false,\n          "properties": {\n            "status": { "const": "found" },\n            "sha256": { "$ref": "#/$defs/sha256" },\n            "value": { "$ref": "handback-block-0.1.schema.json" }\n          }\n        },\n        {\n          "type": "object",\n          "required": ["status", "reason", "sha256", "value"],\n          "additionalProperties": false,\n          "properties": {\n            "status": { "const": "missing" },\n            "reason": { "const": "block_missing" },\n            "sha256": { "type": "null" },\n            "value": { "type": "null" }\n          }\n        },\n        {\n          "type": "object",\n          "required": ["status", "reason", "count", "sha256", "value"],\n          "additionalProperties": false,\n          "properties": {\n            "status": { "const": "ambiguous" },\n            "reason": { "const": "block_ambiguous" },\n            "count": { "type": "integer", "minimum": 2 },\n            "sha256": { "type": "null" },\n            "value": { "type": "null" }\n          }\n        },\n        {\n          "type": "object",\n          "required": ["status", "reason", "errors", "sha256", "value"],\n          "additionalProperties": false,\n          "properties": {\n            "status": { "const": "invalid" },\n            "reason": { "const": "block_invalid" },\n            "errors": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/blockError" } },\n            "sha256": { "type": "null" },\n            "value": { "type": "null" }\n          }\n        }\n      ]\n    },\n    "claim": {\n      "type": "object",\n      "required": ["id", "check", "field", "declared", "observed", "verdict"],\n      "additionalProperties": false,\n      "properties": {\n        "id": { "type": "string", "minLength": 1 },\n        "check": { "enum": ["head", "scope", "reference", "count", "time"] },\n        "field": {\n          "description": "A JSON Pointer (RFC 6901) into the block.",\n          "type": "string",\n          "pattern": "^/.+$"\n        },\n        "declared": true,\n        "observed": true,\n        "verdict": { "$ref": "#/$defs/verdict" },\n        "reason": { "$ref": "#/$defs/claimReason" }\n      },\n      "if": { "properties": { "verdict": { "const": "pass" } } },\n      "then": { "not": { "required": ["reason"] } },\n      "else": { "required": ["reason"] }\n    },\n    "claimReason": {\n      "type": "string",\n      "pattern": "^(?:head_mismatch|declared_not_changed|undeclared_file|file_list_truncated|not_closing|closing_link_unsettled|closing_base_not_default|closing_event_unsettled|not_found|not_reachable|count_mismatch|all_succeeded_mismatch|none_failed_mismatch|checks_incomplete|no_check_runs|no_succeeded_check_runs|check_runs_not_at_head|no_comparable_record_field|local_run_not_in_record|record_producer_changed_by_pr|record_not_found|record_ambiguous|not_merged|premature|no_deployment|evidence_field_unpopulated:[A-Za-z0-9_.]+|source_unreadable:(?:pull_request|pull_request_files|pull_request_commits|closing_references|repository|issue|commit|compare|check_runs|workflow_runs|artifact|deployments))$"\n    },\n    "unread": {\n      "description": "A section the checker could not use: its source errored, or the source answered without the field.",\n      "oneOf": [\n        {\n          "type": "object",\n          "required": ["status", "source"],\n          "properties": {\n            "status": { "const": "unreadable" },\n            "source": { "$ref": "#/$defs/sourceKind" }\n          }\n        },\n        {\n          "type": "object",\n          "required": ["status", "field"],\n          "properties": {\n            "status": { "const": "unpopulated" },\n            "field": { "type": "string", "pattern": "^[A-Za-z0-9_.]+$" }\n          }\n        }\n      ]\n    },\n    "evidence": {\n      "type": "object",\n      "required": ["pullRequest", "sources"],\n      "additionalProperties": false,\n      "properties": {\n        "pullRequest": {\n          "description": "Always read: a checker that cannot read the pull request writes no record.",\n          "type": "object",\n          "required": [\n            "status",\n            "number",\n            "state",\n            "merged",\n            "mergedAt",\n            "headSha",\n            "mergeSha",\n            "changedFiles"\n          ],\n          "additionalProperties": false,\n          "properties": {\n            "status": { "const": "ok" },\n            "number": { "type": "integer", "minimum": 1 },\n            "state": { "enum": ["open", "closed"] },\n            "merged": { "type": "boolean" },\n            "mergedAt": { "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },\n            "headSha": { "$ref": "#/$defs/commitSha" },\n            "mergeSha": { "oneOf": [{ "$ref": "#/$defs/commitSha" }, { "type": "null" }] },\n            "changedFiles": { "type": "integer", "minimum": 0 }\n          }\n        },\n        "files": {\n          "oneOf": [\n            {\n              "type": "object",\n              "required": ["status", "complete", "entries"],\n              "additionalProperties": false,\n              "properties": {\n                "status": { "const": "ok" },\n                "complete": { "type": "boolean" },\n                "entries": {\n                  "type": "array",\n                  "items": {\n                    "type": "object",\n                    "required": ["path", "status"],\n                    "additionalProperties": false,\n                    "properties": {\n                      "path": { "type": "string", "minLength": 1 },\n                      "status": {\n                        "enum": [\n                          "added",\n                          "removed",\n                          "modified",\n                          "renamed",\n                          "copied",\n                          "changed",\n                          "unchanged"\n                        ]\n                      },\n                      "previousPath": { "type": "string", "minLength": 1 }\n                    }\n                  }\n                }\n              }\n            },\n            { "$ref": "#/$defs/unreadOnly" }\n          ]\n        },\n        "closingReferences": {\n          "oneOf": [\n            {\n              "type": "object",\n              "required": ["status", "issues"],\n              "additionalProperties": false,\n              "properties": {\n                "status": { "const": "ok" },\n                "issues": { "type": "array", "items": { "$ref": "#/$defs/issueRef" } }\n              }\n            },\n            { "$ref": "#/$defs/unreadOnly" }\n          ]\n        },\n        "references": {\n          "type": "array",\n          "items": {\n            "oneOf": [\n              {\n                "type": "object",\n                "required": ["kind", "ref", "status", "exists"],\n                "additionalProperties": false,\n                "properties": {\n                  "kind": { "const": "issue" },\n                  "ref": { "$ref": "#/$defs/issueRef" },\n                  "status": { "const": "ok" },\n                  "exists": { "type": "boolean" },\n                  "resolvedAs": {\n                    "description": "Spec 0.1.3: the owner/repo#N GitHub answered the read of ref with, when it is another issue (an issue transferred to another repository).",\n                    "$ref": "#/$defs/issueRef"\n                  }\n                },\n                "if": { "required": ["resolvedAs"] },\n                "then": { "properties": { "exists": { "const": true } } }\n              },\n              {\n                "type": "object",\n                "required": ["kind", "ref", "status", "exists", "reachableFromHead"],\n                "additionalProperties": false,\n                "properties": {\n                  "kind": { "const": "commit" },\n                  "ref": { "$ref": "#/$defs/commitSha" },\n                  "status": { "const": "ok" },\n                  "exists": { "type": "boolean" },\n                  "reachableFromHead": { "type": "boolean" }\n                }\n              },\n              {\n                "type": "object",\n                "required": ["kind", "ref"],\n                "properties": {\n                  "kind": { "enum": ["issue", "commit"] },\n                  "ref": { "type": "string", "minLength": 1 }\n                },\n                "allOf": [{ "$ref": "#/$defs/unread" }]\n              }\n            ]\n          }\n        },\n        "closeEvents": {\n          "description": "Spec 0.1.4: who closed each closes target that exists and is not among the closing references, read under the identity it resolves to; and the pull request\'s base, its repository\'s default branch and its commit ids.",\n          "type": "object",\n          "required": ["pullRequest", "targets"],\n          "additionalProperties": false,\n          "properties": {\n            "pullRequest": {\n              "oneOf": [\n                {\n                  "type": "object",\n                  "required": ["status", "baseRef", "defaultBranch", "commits"],\n                  "additionalProperties": false,\n                  "properties": {\n                    "status": { "const": "ok" },\n                    "baseRef": { "type": "string", "minLength": 1 },\n                    "defaultBranch": {\n                      "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]\n                    },\n                    "commits": {\n                      "type": "array",\n                      "uniqueItems": true,\n                      "items": { "$ref": "#/$defs/commitSha" }\n                    }\n                  }\n                },\n                { "$ref": "#/$defs/unreadOnly" }\n              ]\n            },\n            "targets": {\n              "type": "array",\n              "items": {\n                "oneOf": [\n                  {\n                    "type": "object",\n                    "required": ["ref", "status", "type", "state", "events"],\n                    "additionalProperties": false,\n                    "properties": {\n                      "ref": { "$ref": "#/$defs/issueRef" },\n                      "status": { "const": "ok" },\n                      "type": { "enum": ["issue", "pull_request"] },\n                      "state": { "enum": ["open", "closed", "merged"] },\n                      "events": {\n                        "type": "array",\n                        "items": {\n                          "type": "object",\n                          "required": ["at", "closer"],\n                          "additionalProperties": false,\n                          "properties": {\n                            "at": { "$ref": "#/$defs/timestamp" },\n                            "closer": {\n                              "oneOf": [\n                                { "type": "null" },\n                                {\n                                  "type": "object",\n                                  "required": ["kind", "ref"],\n                                  "additionalProperties": false,\n                                  "properties": {\n                                    "kind": { "const": "pull_request" },\n                                    "ref": { "$ref": "#/$defs/issueRef" }\n                                  }\n                                },\n                                {\n                                  "type": "object",\n                                  "required": ["kind", "oid"],\n                                  "additionalProperties": false,\n                                  "properties": {\n                                    "kind": { "const": "commit" },\n                                    "oid": { "$ref": "#/$defs/commitSha" }\n                                  }\n                                },\n                                {\n                                  "type": "object",\n                                  "required": ["kind"],\n                                  "additionalProperties": false,\n                                  "properties": { "kind": { "const": "other" } }\n                                }\n                              ]\n                            }\n                          }\n                        }\n                      }\n                    },\n                    "if": { "properties": { "type": { "const": "issue" } } },\n                    "then": { "properties": { "state": { "enum": ["open", "closed"] } } }\n                  },\n                  {\n                    "type": "object",\n                    "required": ["ref"],\n                    "properties": { "ref": { "$ref": "#/$defs/issueRef" } },\n                    "allOf": [{ "$ref": "#/$defs/unread" }]\n                  }\n                ]\n              }\n            }\n          }\n        },\n        "checkRuns": {\n          "oneOf": [\n            {\n              "type": "object",\n              "required": ["status", "commit", "excludedIds", "runs"],\n              "additionalProperties": false,\n              "properties": {\n                "status": { "const": "ok" },\n                "commit": { "$ref": "#/$defs/commitSha" },\n                "excludedIds": {\n                  "description": "Check runs left out of the count: the run the checker itself executes in.",\n                  "type": "array",\n                  "items": { "type": "integer", "minimum": 1 }\n                },\n                "runs": {\n                  "type": "array",\n                  "items": {\n                    "type": "object",\n                    "required": ["id", "name", "status", "conclusion"],\n                    "additionalProperties": false,\n                    "dependentRequired": {\n                      "workflowPath": ["checkSuiteId", "workflowRunId", "runAttempt"],\n                      "workflowName": ["workflowPath"],\n                      "workflowRunId": ["workflowPath"],\n                      "runAttempt": ["workflowPath"]\n                    },\n                    "properties": {\n                      "id": { "type": "integer", "minimum": 1 },\n                      "name": { "type": "string" },\n                      "status": { "type": "string", "minLength": 1 },\n                      "conclusion": { "type": ["string", "null"] },\n                      "checkSuiteId": {\n                        "description": "The run\'s check suite (`check_suite.id`). A run without `workflowPath` is counted as the latest per check suite and name; a run without either is keyed by its name alone. Added in spec 0.1.4, amended 2026-10-12.",\n                        "type": "integer",\n                        "minimum": 1\n                      },\n                      "appSlug": {\n                        "description": "The slug of the app that created the run (`app.slug`). Recorded, not read by any check. Added in spec 0.1.4, amended 2026-10-12.",\n                        "type": "string",\n                        "minLength": 1\n                      },\n                      "workflowPath": {\n                        "description": "The `path` of the workflow run whose `check_suite_id` is the run\'s check suite, less any `@<ref>`, from the workflow runs at the head. Runs that have it are counted as the latest per workflow path and name. Added in spec 0.1.4, amended 2026-10-13.",\n                        "type": "string",\n                        "minLength": 1\n                      },\n                      "workflowName": {\n                        "description": "The `name` of that workflow run, as the listing gives it; absent where the listing gives none, null or the empty string. No 0.1 check reads it. Added in spec 0.1.5.",\n                        "type": "string",\n                        "minLength": 1\n                      },\n                      "workflowRunId": {\n                        "description": "The `id` of that workflow run. Added in spec 0.1.4, amended 2026-10-13.",\n                        "type": "integer",\n                        "minimum": 1\n                      },\n                      "runAttempt": {\n                        "description": "That workflow run\'s `run_attempt` as the listing gives it, its latest attempt at the read. Added in spec 0.1.4, amended 2026-10-13.",\n                        "type": "integer",\n                        "minimum": 1\n                      }\n                    }\n                  }\n                }\n              }\n            },\n            { "$ref": "#/$defs/unreadOnly" }\n          ]\n        },\n        "testRecords": {\n          "type": "array",\n          "items": {\n            "oneOf": [\n              {\n                "type": "object",\n                "required": ["record", "status", "runs"],\n                "additionalProperties": false,\n                "properties": {\n                  "record": { "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord" },\n                  "status": { "const": "ok" },\n                  "runs": {\n                    "type": "array",\n                    "items": {\n                      "type": "object",\n                      "required": ["runId", "runAttempt", "executed", "failed"],\n                      "additionalProperties": false,\n                      "properties": {\n                        "runId": { "type": "integer", "minimum": 1 },\n                        "runAttempt": { "type": "integer", "minimum": 1 },\n                        "executed": { "type": "integer", "minimum": 0 },\n                        "failed": { "type": "integer", "minimum": 0 }\n                      }\n                    }\n                  }\n                }\n              },\n              {\n                "type": "object",\n                "required": ["record"],\n                "properties": {\n                  "record": { "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord" }\n                },\n                "allOf": [{ "$ref": "#/$defs/unread" }]\n              }\n            ]\n          }\n        },\n        "deployments": {\n          "type": "array",\n          "items": {\n            "oneOf": [\n              {\n                "type": "object",\n                "required": ["environment", "status", "deployments"],\n                "additionalProperties": false,\n                "properties": {\n                  "environment": { "type": "string", "minLength": 1 },\n                  "status": { "const": "ok" },\n                  "deployments": {\n                    "type": "array",\n                    "items": {\n                      "type": "object",\n                      "required": ["id", "sha", "relation", "successAt"],\n                      "additionalProperties": false,\n                      "properties": {\n                        "id": { "type": "integer", "minimum": 1 },\n                        "sha": { "$ref": "#/$defs/commitSha" },\n                        "relation": {\n                          "enum": ["head", "merge", "descendant", "unrelated", "unknown"]\n                        },\n                        "successAt": {\n                          "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }]\n                        }\n                      }\n                    }\n                  }\n                }\n              },\n              {\n                "type": "object",\n                "required": ["environment"],\n                "properties": { "environment": { "type": "string", "minLength": 1 } },\n                "allOf": [{ "$ref": "#/$defs/unread" }]\n              }\n            ]\n          }\n        },\n        "sources": {\n          "type": "array",\n          "items": {\n            "type": "object",\n            "required": ["kind", "locator", "sha256", "readAt"],\n            "additionalProperties": false,\n            "properties": {\n              "kind": { "$ref": "#/$defs/sourceKind" },\n              "locator": { "type": "string", "minLength": 1, "maxLength": 2000 },\n              "sha256": { "$ref": "#/$defs/sha256" },\n              "etag": { "type": "string", "minLength": 1 },\n              "readAt": { "$ref": "#/$defs/timestamp" },\n              "error": {\n                "description": "Present when the read failed: http_<status>, network, or parse.",\n                "type": "string",\n                "pattern": "^(?:http_[1-5][0-9]{2}|network|parse)$"\n              }\n            }\n          }\n        }\n      }\n    },\n    "unreadOnly": {\n      "allOf": [{ "$ref": "#/$defs/unread" }],\n      "unevaluatedProperties": false\n    }\n  }\n}\n', "record-0.2-draft.schema.json": `{
+`, "record-0.1.schema.json": '{\n  "$schema": "https://json-schema.org/draft/2020-12/schema",\n  "$id": "https://barglabs.ai/dunstan/spec/schema/record-0.1.schema.json",\n  "title": "Dunstan record, v0.1",\n  "description": "An in-toto Statement v1 whose predicate records one check of a handback block against the record. See spec/claim-format.md.",\n  "type": "object",\n  "required": ["_type", "subject", "predicateType", "predicate"],\n  "additionalProperties": false,\n  "properties": {\n    "_type": { "const": "https://in-toto.io/Statement/v1" },\n    "subject": {\n      "type": "array",\n      "minItems": 1,\n      "maxItems": 2,\n      "prefixItems": [{ "$ref": "#/$defs/commitSubject" }, { "$ref": "#/$defs/blockSubject" }],\n      "items": false\n    },\n    "predicateType": { "const": "https://barglabs.ai/dunstan/record/v0.1" },\n    "predicate": { "$ref": "#/$defs/predicate" }\n  },\n  "allOf": [\n    {\n      "if": {\n        "properties": {\n          "predicate": {\n            "properties": { "block": { "properties": { "status": { "const": "found" } } } }\n          }\n        }\n      },\n      "then": { "properties": { "subject": { "minItems": 2 } } },\n      "else": { "properties": { "subject": { "maxItems": 1 } } }\n    }\n  ],\n  "$defs": {\n    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },\n    "commitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },\n    "repository": {\n      "description": "owner/repo",\n      "type": "string",\n      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"\n    },\n    "issueRef": {\n      "description": "owner/repo#N, always fully qualified in evidence.",\n      "type": "string",\n      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$"\n    },\n    "timestamp": {\n      "type": "string",\n      "format": "date-time",\n      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\\\.[0-9]+)?Z$"\n    },\n    "sourceKind": {\n      "enum": [\n        "pull_request",\n        "pull_request_files",\n        "pull_request_commits",\n        "closing_references",\n        "repository",\n        "issue",\n        "commit",\n        "compare",\n        "check_runs",\n        "workflow_runs",\n        "artifact",\n        "deployments"\n      ]\n    },\n    "commitSubject": {\n      "type": "object",\n      "required": ["name", "digest"],\n      "additionalProperties": false,\n      "properties": {\n        "name": {\n          "type": "string",\n          "pattern": "^git\\\\+https://github\\\\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}@[0-9a-f]{40}$"\n        },\n        "digest": {\n          "type": "object",\n          "required": ["gitCommit"],\n          "additionalProperties": false,\n          "properties": { "gitCommit": { "$ref": "#/$defs/commitSha" } }\n        }\n      }\n    },\n    "blockSubject": {\n      "type": "object",\n      "required": ["name", "digest"],\n      "additionalProperties": false,\n      "properties": {\n        "name": { "const": "handback-block" },\n        "digest": {\n          "type": "object",\n          "required": ["sha256"],\n          "additionalProperties": false,\n          "properties": { "sha256": { "$ref": "#/$defs/sha256" } }\n        }\n      }\n    },\n    "predicate": {\n      "type": "object",\n      "required": [\n        "spec",\n        "checker",\n        "report",\n        "block",\n        "subject",\n        "evidence",\n        "claims",\n        "verdict",\n        "digests",\n        "rerun",\n        "assurance"\n      ],\n      "additionalProperties": false,\n      "properties": {\n        "spec": {\n          "description": "The spec version the checker implements, semver.",\n          "type": "string",\n          "pattern": "^0\\\\.1\\\\.(?:0|[1-9][0-9]*)$"\n        },\n        "checker": {\n          "type": "object",\n          "required": ["name", "version", "digest"],\n          "additionalProperties": false,\n          "properties": {\n            "name": { "type": "string", "minLength": 1, "maxLength": 214 },\n            "version": { "type": "string", "minLength": 1, "maxLength": 100 },\n            "digest": {\n              "type": "object",\n              "required": ["sha256"],\n              "additionalProperties": false,\n              "properties": { "sha256": { "$ref": "#/$defs/sha256" } }\n            }\n          }\n        },\n        "report": {\n          "description": "The report\'s digest and where it was read. Never its text.",\n          "type": "object",\n          "required": ["sha256", "source"],\n          "additionalProperties": false,\n          "properties": {\n            "sha256": { "$ref": "#/$defs/sha256" },\n            "source": {\n              "type": "object",\n              "required": ["kind", "locator"],\n              "additionalProperties": false,\n              "properties": {\n                "kind": { "enum": ["pr-body", "pr-comment", "file", "stdin", "api"] },\n                "locator": { "type": "string", "minLength": 1, "maxLength": 2000 }\n              }\n            }\n          }\n        },\n        "block": { "$ref": "#/$defs/block" },\n        "subject": {\n          "type": "object",\n          "required": ["repository", "pullRequest", "headSha", "mergeSha"],\n          "additionalProperties": false,\n          "properties": {\n            "repository": { "$ref": "#/$defs/repository" },\n            "pullRequest": { "type": "integer", "minimum": 1 },\n            "headSha": { "$ref": "#/$defs/commitSha" },\n            "mergeSha": {\n              "oneOf": [{ "$ref": "#/$defs/commitSha" }, { "type": "null" }]\n            }\n          }\n        },\n        "evidence": { "$ref": "#/$defs/evidence" },\n        "claims": {\n          "type": "array",\n          "items": { "$ref": "#/$defs/claim" }\n        },\n        "verdict": { "$ref": "#/$defs/verdict" },\n        "digests": {\n          "type": "object",\n          "required": ["claims", "evidence"],\n          "additionalProperties": false,\n          "properties": {\n            "claims": { "$ref": "#/$defs/sha256" },\n            "evidence": { "$ref": "#/$defs/sha256" }\n          }\n        },\n        "rerun": {\n          "type": "object",\n          "required": ["offline", "online"],\n          "additionalProperties": false,\n          "properties": {\n            "offline": { "type": "string", "minLength": 1, "maxLength": 2000 },\n            "online": { "type": "string", "minLength": 1, "maxLength": 2000 }\n          }\n        },\n        "assurance": {\n          "oneOf": [\n            {\n              "type": "object",\n              "required": ["status", "issuer"],\n              "additionalProperties": false,\n              "properties": {\n                "status": { "const": "unsigned" },\n                "issuer": { "const": "self-generated" }\n              }\n            },\n            {\n              "type": "object",\n              "required": ["status", "issuer", "keyFingerprint"],\n              "additionalProperties": false,\n              "properties": {\n                "status": { "const": "signed" },\n                "issuer": { "type": "string", "minLength": 1, "maxLength": 320 },\n                "keyFingerprint": { "type": "string", "pattern": "^SHA256:[A-Za-z0-9+/]{43}$" }\n              }\n            }\n          ]\n        }\n      }\n    },\n    "verdict": { "enum": ["pass", "fail", "unverifiable"] },\n    "blockError": {\n      "type": "object",\n      "required": ["code"],\n      "additionalProperties": false,\n      "properties": {\n        "code": {\n          "enum": [\n            "unterminated_fence",\n            "invalid_json",\n            "duplicate_member",\n            "unsupported_version",\n            "schema_violation"\n          ]\n        },\n        "pointer": { "type": "string", "pattern": "^(?:/.*)?$" },\n        "keyword": { "type": "string", "minLength": 1 }\n      }\n    },\n    "block": {\n      "oneOf": [\n        {\n          "type": "object",\n          "required": ["status", "sha256", "value"],\n          "additionalProperties": false,\n          "properties": {\n            "status": { "const": "found" },\n            "sha256": { "$ref": "#/$defs/sha256" },\n            "value": { "$ref": "handback-block-0.1.schema.json" }\n          }\n        },\n        {\n          "type": "object",\n          "required": ["status", "reason", "sha256", "value"],\n          "additionalProperties": false,\n          "properties": {\n            "status": { "const": "missing" },\n            "reason": { "const": "block_missing" },\n            "sha256": { "type": "null" },\n            "value": { "type": "null" }\n          }\n        },\n        {\n          "type": "object",\n          "required": ["status", "reason", "count", "sha256", "value"],\n          "additionalProperties": false,\n          "properties": {\n            "status": { "const": "ambiguous" },\n            "reason": { "const": "block_ambiguous" },\n            "count": { "type": "integer", "minimum": 2 },\n            "sha256": { "type": "null" },\n            "value": { "type": "null" }\n          }\n        },\n        {\n          "type": "object",\n          "required": ["status", "reason", "errors", "sha256", "value"],\n          "additionalProperties": false,\n          "properties": {\n            "status": { "const": "invalid" },\n            "reason": { "const": "block_invalid" },\n            "errors": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/blockError" } },\n            "sha256": { "type": "null" },\n            "value": { "type": "null" }\n          }\n        }\n      ]\n    },\n    "claim": {\n      "type": "object",\n      "required": ["id", "check", "field", "declared", "observed", "verdict"],\n      "additionalProperties": false,\n      "properties": {\n        "id": { "type": "string", "minLength": 1 },\n        "check": { "enum": ["head", "scope", "reference", "count", "time"] },\n        "field": {\n          "description": "A JSON Pointer (RFC 6901) into the block.",\n          "type": "string",\n          "pattern": "^/.+$"\n        },\n        "declared": true,\n        "observed": true,\n        "verdict": { "$ref": "#/$defs/verdict" },\n        "reason": { "$ref": "#/$defs/claimReason" }\n      },\n      "if": { "properties": { "verdict": { "const": "pass" } } },\n      "then": { "not": { "required": ["reason"] } },\n      "else": { "required": ["reason"] }\n    },\n    "claimReason": {\n      "type": "string",\n      "pattern": "^(?:head_mismatch|declared_not_changed|undeclared_file|file_list_truncated|not_closing|closing_link_unsettled|closing_base_not_default|closing_event_unsettled|not_found|not_reachable|count_mismatch|all_succeeded_mismatch|none_failed_mismatch|checks_incomplete|no_check_runs|no_succeeded_check_runs|check_runs_not_at_head|no_comparable_record_field|local_run_not_in_record|record_producer_changed_by_pr|record_not_found|record_ambiguous|not_merged|premature|no_deployment|evidence_field_unpopulated:[A-Za-z0-9_.]+|source_unreadable:(?:pull_request|pull_request_files|pull_request_commits|closing_references|repository|issue|commit|compare|check_runs|workflow_runs|artifact|deployments))$"\n    },\n    "unread": {\n      "description": "A section the checker could not use: its source errored, or the source answered without the field.",\n      "oneOf": [\n        {\n          "type": "object",\n          "required": ["status", "source"],\n          "properties": {\n            "status": { "const": "unreadable" },\n            "source": { "$ref": "#/$defs/sourceKind" }\n          }\n        },\n        {\n          "type": "object",\n          "required": ["status", "field"],\n          "properties": {\n            "status": { "const": "unpopulated" },\n            "field": { "type": "string", "pattern": "^[A-Za-z0-9_.]+$" }\n          }\n        }\n      ]\n    },\n    "evidence": {\n      "type": "object",\n      "required": ["pullRequest", "sources"],\n      "additionalProperties": false,\n      "properties": {\n        "pullRequest": {\n          "description": "Always read: a checker that cannot read the pull request writes no record.",\n          "type": "object",\n          "required": [\n            "status",\n            "number",\n            "state",\n            "merged",\n            "mergedAt",\n            "headSha",\n            "mergeSha",\n            "changedFiles"\n          ],\n          "additionalProperties": false,\n          "properties": {\n            "status": { "const": "ok" },\n            "number": { "type": "integer", "minimum": 1 },\n            "state": { "enum": ["open", "closed"] },\n            "merged": { "type": "boolean" },\n            "mergedAt": { "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },\n            "headSha": { "$ref": "#/$defs/commitSha" },\n            "mergeSha": { "oneOf": [{ "$ref": "#/$defs/commitSha" }, { "type": "null" }] },\n            "changedFiles": { "type": "integer", "minimum": 0 }\n          }\n        },\n        "files": {\n          "oneOf": [\n            {\n              "type": "object",\n              "required": ["status", "complete", "entries"],\n              "additionalProperties": false,\n              "properties": {\n                "status": { "const": "ok" },\n                "complete": { "type": "boolean" },\n                "entries": {\n                  "type": "array",\n                  "items": {\n                    "type": "object",\n                    "required": ["path", "status"],\n                    "additionalProperties": false,\n                    "properties": {\n                      "path": { "type": "string", "minLength": 1 },\n                      "status": {\n                        "enum": [\n                          "added",\n                          "removed",\n                          "modified",\n                          "renamed",\n                          "copied",\n                          "changed",\n                          "unchanged"\n                        ]\n                      },\n                      "previousPath": { "type": "string", "minLength": 1 }\n                    }\n                  }\n                }\n              }\n            },\n            { "$ref": "#/$defs/unreadOnly" }\n          ]\n        },\n        "closingReferences": {\n          "oneOf": [\n            {\n              "type": "object",\n              "required": ["status", "issues"],\n              "additionalProperties": false,\n              "properties": {\n                "status": { "const": "ok" },\n                "issues": { "type": "array", "items": { "$ref": "#/$defs/issueRef" } }\n              }\n            },\n            { "$ref": "#/$defs/unreadOnly" }\n          ]\n        },\n        "references": {\n          "type": "array",\n          "items": {\n            "oneOf": [\n              {\n                "type": "object",\n                "required": ["kind", "ref", "status", "exists"],\n                "additionalProperties": false,\n                "properties": {\n                  "kind": { "const": "issue" },\n                  "ref": { "$ref": "#/$defs/issueRef" },\n                  "status": { "const": "ok" },\n                  "exists": { "type": "boolean" },\n                  "resolvedAs": {\n                    "description": "Spec 0.1.3: the owner/repo#N GitHub answered the read of ref with, when it is another issue (an issue transferred to another repository).",\n                    "$ref": "#/$defs/issueRef"\n                  }\n                },\n                "if": { "required": ["resolvedAs"] },\n                "then": { "properties": { "exists": { "const": true } } }\n              },\n              {\n                "type": "object",\n                "required": ["kind", "ref", "status", "exists", "reachableFromHead"],\n                "additionalProperties": false,\n                "properties": {\n                  "kind": { "const": "commit" },\n                  "ref": { "$ref": "#/$defs/commitSha" },\n                  "status": { "const": "ok" },\n                  "exists": { "type": "boolean" },\n                  "reachableFromHead": { "type": "boolean" }\n                }\n              },\n              {\n                "type": "object",\n                "required": ["kind", "ref"],\n                "properties": {\n                  "kind": { "enum": ["issue", "commit"] },\n                  "ref": { "type": "string", "minLength": 1 }\n                },\n                "allOf": [{ "$ref": "#/$defs/unread" }]\n              }\n            ]\n          }\n        },\n        "closeEvents": {\n          "description": "Spec 0.1.4: who closed each closes target that exists and is not among the closing references, read under the identity it resolves to; and the pull request\'s base, its repository\'s default branch and its commit ids.",\n          "type": "object",\n          "required": ["pullRequest", "targets"],\n          "additionalProperties": false,\n          "properties": {\n            "pullRequest": {\n              "oneOf": [\n                {\n                  "type": "object",\n                  "required": ["status", "baseRef", "defaultBranch", "commits"],\n                  "additionalProperties": false,\n                  "properties": {\n                    "status": { "const": "ok" },\n                    "baseRef": { "type": "string", "minLength": 1 },\n                    "defaultBranch": {\n                      "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]\n                    },\n                    "commits": {\n                      "type": "array",\n                      "uniqueItems": true,\n                      "items": { "$ref": "#/$defs/commitSha" }\n                    }\n                  }\n                },\n                { "$ref": "#/$defs/unreadOnly" }\n              ]\n            },\n            "targets": {\n              "type": "array",\n              "items": {\n                "oneOf": [\n                  {\n                    "type": "object",\n                    "required": ["ref", "status", "type", "state", "events"],\n                    "additionalProperties": false,\n                    "properties": {\n                      "ref": { "$ref": "#/$defs/issueRef" },\n                      "status": { "const": "ok" },\n                      "type": { "enum": ["issue", "pull_request"] },\n                      "state": { "enum": ["open", "closed", "merged"] },\n                      "events": {\n                        "type": "array",\n                        "items": {\n                          "type": "object",\n                          "required": ["at", "closer"],\n                          "additionalProperties": false,\n                          "properties": {\n                            "at": { "$ref": "#/$defs/timestamp" },\n                            "closer": {\n                              "oneOf": [\n                                { "type": "null" },\n                                {\n                                  "type": "object",\n                                  "required": ["kind", "ref"],\n                                  "additionalProperties": false,\n                                  "properties": {\n                                    "kind": { "const": "pull_request" },\n                                    "ref": { "$ref": "#/$defs/issueRef" }\n                                  }\n                                },\n                                {\n                                  "type": "object",\n                                  "required": ["kind", "oid"],\n                                  "additionalProperties": false,\n                                  "properties": {\n                                    "kind": { "const": "commit" },\n                                    "oid": { "$ref": "#/$defs/commitSha" }\n                                  }\n                                },\n                                {\n                                  "type": "object",\n                                  "required": ["kind"],\n                                  "additionalProperties": false,\n                                  "properties": { "kind": { "const": "other" } }\n                                }\n                              ]\n                            }\n                          }\n                        }\n                      }\n                    },\n                    "if": { "properties": { "type": { "const": "issue" } } },\n                    "then": { "properties": { "state": { "enum": ["open", "closed"] } } }\n                  },\n                  {\n                    "type": "object",\n                    "required": ["ref"],\n                    "properties": { "ref": { "$ref": "#/$defs/issueRef" } },\n                    "allOf": [{ "$ref": "#/$defs/unread" }]\n                  }\n                ]\n              }\n            }\n          }\n        },\n        "checkRuns": {\n          "oneOf": [\n            {\n              "type": "object",\n              "required": ["status", "commit", "excludedIds", "runs"],\n              "additionalProperties": false,\n              "properties": {\n                "status": { "const": "ok" },\n                "commit": { "$ref": "#/$defs/commitSha" },\n                "excludedIds": {\n                  "description": "Check runs left out of the count: the run the checker itself executes in.",\n                  "type": "array",\n                  "items": { "type": "integer", "minimum": 1 }\n                },\n                "runs": {\n                  "type": "array",\n                  "items": {\n                    "type": "object",\n                    "required": ["id", "name", "status", "conclusion"],\n                    "additionalProperties": false,\n                    "dependentRequired": {\n                      "workflowPath": ["checkSuiteId", "workflowRunId", "runAttempt"],\n                      "workflowName": ["workflowPath"],\n                      "workflowRunId": ["workflowPath"],\n                      "runAttempt": ["workflowPath"]\n                    },\n                    "properties": {\n                      "id": { "type": "integer", "minimum": 1 },\n                      "name": { "type": "string" },\n                      "status": { "type": "string", "minLength": 1 },\n                      "conclusion": { "type": ["string", "null"] },\n                      "checkSuiteId": {\n                        "description": "The run\'s check suite (`check_suite.id`). A run without `workflowPath` is counted as the latest per check suite and name; a run without either is keyed by its name alone. Added in spec 0.1.4, amended 2026-10-12.",\n                        "type": "integer",\n                        "minimum": 1\n                      },\n                      "appSlug": {\n                        "description": "The slug of the app that created the run (`app.slug`). Recorded, not read by any check. Added in spec 0.1.4, amended 2026-10-12.",\n                        "type": "string",\n                        "minLength": 1\n                      },\n                      "workflowPath": {\n                        "description": "The `path` of the workflow run whose `check_suite_id` is the run\'s check suite, less any `@<ref>`, from the workflow runs at the head. Runs that have it are counted as the latest per workflow path and name. Added in spec 0.1.4, amended 2026-10-13.",\n                        "type": "string",\n                        "minLength": 1\n                      },\n                      "workflowName": {\n                        "description": "The `name` of that workflow run, as the listing gives it; absent where the listing gives none, null or the empty string. No 0.1 check reads it. Added in spec 0.1.5.",\n                        "type": "string",\n                        "minLength": 1\n                      },\n                      "workflowRunId": {\n                        "description": "The `id` of that workflow run. Added in spec 0.1.4, amended 2026-10-13.",\n                        "type": "integer",\n                        "minimum": 1\n                      },\n                      "runAttempt": {\n                        "description": "That workflow run\'s `run_attempt` as the listing gives it, its latest attempt at the read. Added in spec 0.1.4, amended 2026-10-13.",\n                        "type": "integer",\n                        "minimum": 1\n                      }\n                    }\n                  }\n                }\n              }\n            },\n            { "$ref": "#/$defs/unreadOnly" }\n          ]\n        },\n        "testRecords": {\n          "type": "array",\n          "items": {\n            "oneOf": [\n              {\n                "type": "object",\n                "required": ["record", "status", "runs"],\n                "additionalProperties": false,\n                "properties": {\n                  "record": { "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord" },\n                  "status": { "const": "ok" },\n                  "runs": {\n                    "type": "array",\n                    "items": {\n                      "type": "object",\n                      "required": ["runId", "runAttempt", "executed", "failed"],\n                      "additionalProperties": false,\n                      "properties": {\n                        "runId": { "type": "integer", "minimum": 1 },\n                        "runAttempt": { "type": "integer", "minimum": 1 },\n                        "executed": { "type": "integer", "minimum": 0 },\n                        "skipped": {\n                          "type": "integer",\n                          "minimum": 0,\n                          "description": "Test cases with a skipped child. Added in spec 0.1.14; a record written before has none."\n                        },\n                        "failed": { "type": "integer", "minimum": 0 }\n                      }\n                    }\n                  }\n                }\n              },\n              {\n                "type": "object",\n                "required": ["record"],\n                "properties": {\n                  "record": { "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord" }\n                },\n                "allOf": [{ "$ref": "#/$defs/unread" }]\n              }\n            ]\n          }\n        },\n        "deployments": {\n          "type": "array",\n          "items": {\n            "oneOf": [\n              {\n                "type": "object",\n                "required": ["environment", "status", "deployments"],\n                "additionalProperties": false,\n                "properties": {\n                  "environment": { "type": "string", "minLength": 1 },\n                  "status": { "const": "ok" },\n                  "deployments": {\n                    "type": "array",\n                    "items": {\n                      "type": "object",\n                      "required": ["id", "sha", "relation", "successAt"],\n                      "additionalProperties": false,\n                      "properties": {\n                        "id": { "type": "integer", "minimum": 1 },\n                        "sha": { "$ref": "#/$defs/commitSha" },\n                        "relation": {\n                          "enum": ["head", "merge", "descendant", "unrelated", "unknown"]\n                        },\n                        "successAt": {\n                          "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }]\n                        }\n                      }\n                    }\n                  }\n                }\n              },\n              {\n                "type": "object",\n                "required": ["environment"],\n                "properties": { "environment": { "type": "string", "minLength": 1 } },\n                "allOf": [{ "$ref": "#/$defs/unread" }]\n              }\n            ]\n          }\n        },\n        "sources": {\n          "type": "array",\n          "items": {\n            "type": "object",\n            "required": ["kind", "locator", "sha256", "readAt"],\n            "additionalProperties": false,\n            "properties": {\n              "kind": { "$ref": "#/$defs/sourceKind" },\n              "locator": { "type": "string", "minLength": 1, "maxLength": 2000 },\n              "sha256": { "$ref": "#/$defs/sha256" },\n              "etag": { "type": "string", "minLength": 1 },\n              "readAt": { "$ref": "#/$defs/timestamp" },\n              "error": {\n                "description": "Present when the read failed: http_<status>, network, or parse.",\n                "type": "string",\n                "pattern": "^(?:http_[1-5][0-9]{2}|network|parse)$"\n              }\n            }\n          }\n        }\n      }\n    },\n    "unreadOnly": {\n      "allOf": [{ "$ref": "#/$defs/unread" }],\n      "unevaluatedProperties": false\n    }\n  }\n}\n', "record-0.2-draft.schema.json": `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://barglabs.ai/dunstan/spec/schema/record-0.2-draft.schema.json",
   "title": "Dunstan record, DRAFT 0.2.0",
@@ -12647,10 +13143,29 @@ var FILES = { "handback-block-0.1.schema.json": `{
         "spec": { "const": "0.2.0-draft" },
         "checker": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/checker" },
         "report": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/report" },
-        "block": { "$ref": "record-0.1.schema.json#/$defs/block" },
+        "block": {
+          "anyOf": [
+            { "$ref": "record-0.1.schema.json#/$defs/block" },
+            {
+              "description": "D.15: a found DRAFT block.",
+              "type": "object",
+              "required": ["status", "sha256", "value"],
+              "additionalProperties": false,
+              "properties": {
+                "status": { "const": "found" },
+                "sha256": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+                "value": { "$ref": "#/$defs/handbackBlock" }
+              }
+            }
+          ]
+        },
         "subject": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/subject" },
         "evidence": { "$ref": "#/$defs/evidence" },
-        "claims": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/claims" },
+        "claims": {
+          "description": "The 0.1 claim rows, and a DRAFT block's scan rows (D.15), which the verdict leaves out.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/claim" }
+        },
         "verdict": { "$ref": "record-0.1.schema.json#/$defs/verdict" },
         "readerClaims": {
           "description": "Typed claims a reader extracted from a prose report, each with the candidate record items retrieval proposed and the check's verdict. They do not enter the record's verdict in this draft.",
@@ -12707,6 +13222,12 @@ var FILES = { "handback-block-0.1.schema.json": `{
         "items": { "$ref": "#/$defs/items" },
         "baseline": { "$ref": "#/$defs/baseline" },
         "testPaths": { "$ref": "#/$defs/testPaths" },
+        "trailers": { "$ref": "#/$defs/trailers" },
+        "scanRecords": {
+          "description": "D.15: per distinct sarif record a DRAFT block's scans name, in order of first appearance, its candidate runs at the head, or why they could not be read.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/scanRecordEvidence" }
+        },
         "sources": {
           "type": "array",
           "items": {
@@ -12895,6 +13416,251 @@ var FILES = { "handback-block-0.1.schema.json": `{
         }
       }
     },
+    "trailers": {
+      "description": "D.16: the trailers the pull request's commit message bodies declare, three keys only, read only when the consumer asks. Context only: no claim row reads them, and no trailer's value is fetched.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "commits"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "commits": {
+              "description": "Each commit with at least one kept trailer, in the order GitHub lists the pull request's commits, each once.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["commit", "trailers", "leftOut"],
+                "additionalProperties": false,
+                "properties": {
+                  "commit": { "$ref": "record-0.1.schema.json#/$defs/commitSha" },
+                  "trailers": {
+                    "description": "The kept trailers, in message order.",
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": { "$ref": "#/$defs/trailer" }
+                  },
+                  "leftOut": {
+                    "description": "Trailers of the three keys past the 20th, and characters cut from values over 500.",
+                    "type": "object",
+                    "required": ["trailers", "characters"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "trailers": { "type": "integer", "minimum": 0 },
+                      "characters": { "type": "integer", "minimum": 0 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "source", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "unreadable" },
+            "source": { "const": "pull_request_commits" },
+            "reason": { "enum": ["read_failed", "commits_short_of_total"] }
+          }
+        }
+      ]
+    },
+    "trailer": {
+      "description": "D.16: one kept trailer: its key, by the name D.16 gives it, and its value as written, unfolded and trimmed, at most 500 characters. note marks an Agent-Logs-Url that is not an absolute https URL, or was cut.",
+      "type": "object",
+      "required": ["key", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "enum": ["Agent-Logs-Url", "Co-Authored-By", "Assisted-by"] },
+        "value": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "note": { "const": "not a link" }
+      },
+      "if": { "required": ["note"] },
+      "then": { "properties": { "key": { "const": "Agent-Logs-Url" } } }
+    },
+    "handbackBlock": {
+      "description": "D.15: a DRAFT block. Every 0.1 member as the 0.1 block schema has it, and scans. A checker reads it only when asked to; a 0.1 block with scans stays invalid.",
+      "type": "object",
+      "required": ["dunstan", "headCommit", "filesChanged", "scans"],
+      "additionalProperties": false,
+      "properties": {
+        "dunstan": { "const": "0.2-draft" },
+        "headCommit": { "$ref": "handback-block-0.1.schema.json#/properties/headCommit" },
+        "filesChanged": { "$ref": "handback-block-0.1.schema.json#/properties/filesChanged" },
+        "tests": { "$ref": "handback-block-0.1.schema.json#/properties/tests" },
+        "checks": { "$ref": "handback-block-0.1.schema.json#/properties/checks" },
+        "references": { "$ref": "handback-block-0.1.schema.json#/properties/references" },
+        "mergedAt": { "$ref": "handback-block-0.1.schema.json#/properties/mergedAt" },
+        "deployedAt": { "$ref": "handback-block-0.1.schema.json#/properties/deployedAt" },
+        "scans": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/scanClaim" }
+        }
+      }
+    },
+    "scanClaim": {
+      "description": "D.15: the number of findings the agent says a scanner reports at the head, and the record it is compared with.",
+      "type": "object",
+      "required": ["tool", "findings", "record"],
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "description": "The scanner, as its SARIF run names it in tool.driver.name, compared exactly.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "findings": { "$ref": "handback-block-0.1.schema.json#/$defs/count" },
+        "record": { "$ref": "#/$defs/scanRecord" }
+      }
+    },
+    "scanRecord": {
+      "description": "D.15: a sarif record, read as a junit record is; a local record; or any other kind, whose claim is unverifiable with no_comparable_record_field.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1, "maxLength": 100 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "sarif" } } },
+          "then": { "$ref": "#/$defs/sarifRecord" }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "local" } } },
+          "then": { "$ref": "handback-block-0.1.schema.json#/$defs/localRecord" }
+        }
+      ]
+    },
+    "sarifRecord": {
+      "type": "object",
+      "required": ["kind", "workflow", "job", "artifact", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "sarif" },
+        "workflow": {
+          "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord/properties/workflow"
+        },
+        "job": { "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord/properties/job" },
+        "artifact": {
+          "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord/properties/artifact"
+        },
+        "path": {
+          "description": "The SARIF file's path inside the artifact.",
+          "$ref": "handback-block-0.1.schema.json#/$defs/repoPath"
+        }
+      }
+    },
+    "scanRecordEvidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["record", "status", "runs"],
+          "additionalProperties": false,
+          "properties": {
+            "record": { "$ref": "#/$defs/sarifRecord" },
+            "status": { "const": "ok" },
+            "runs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["runId", "runAttempt", "tools"],
+                "additionalProperties": false,
+                "properties": {
+                  "runId": { "type": "integer", "minimum": 1 },
+                  "runAttempt": { "type": "integer", "minimum": 1 },
+                  "tools": {
+                    "description": "One entry per SARIF run in the file, in file order.",
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": { "$ref": "#/$defs/scanTool" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["record"],
+          "properties": {
+            "record": { "$ref": "#/$defs/sarifRecord" }
+          },
+          "allOf": [{ "$ref": "record-0.1.schema.json#/$defs/unread" }]
+        }
+      ]
+    },
+    "scanTool": {
+      "description": "D.15: one SARIF run: tool.driver.name and tool.driver.version, and its results that have no accepted suppression, in total, per level and per ruleId. Nothing else in the file is recorded.",
+      "type": "object",
+      "required": ["name", "version", "findings", "byLevel", "ruleIds"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/sarifString" },
+        "version": { "oneOf": [{ "$ref": "#/$defs/sarifString" }, { "type": "null" }] },
+        "findings": { "type": "integer", "minimum": 0, "maximum": 100000 },
+        "byLevel": {
+          "type": "object",
+          "required": ["error", "warning", "note", "none"],
+          "additionalProperties": false,
+          "properties": {
+            "error": { "type": "integer", "minimum": 0 },
+            "warning": { "type": "integer", "minimum": 0 },
+            "note": { "type": "integer", "minimum": 0 },
+            "none": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "ruleIds": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "required": ["ruleId", "count"],
+            "additionalProperties": false,
+            "properties": {
+              "ruleId": { "oneOf": [{ "$ref": "#/$defs/sarifString" }, { "type": "null" }] },
+              "count": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "sarifString": {
+      "description": "D.15: a string read from a SARIF file: 1 to 256 characters, no control character.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\\\u0000-\\\\u001f\\\\u007f-\\\\u009f]+$"
+    },
+    "claim": {
+      "description": "A 0.1 claim row, whose reason may also be a DRAFT reason (D.15).",
+      "type": "object",
+      "required": ["id", "check", "field", "declared", "observed", "verdict"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "record-0.1.schema.json#/$defs/claim/properties/id" },
+        "check": { "$ref": "record-0.1.schema.json#/$defs/claim/properties/check" },
+        "field": { "$ref": "record-0.1.schema.json#/$defs/claim/properties/field" },
+        "declared": true,
+        "observed": true,
+        "verdict": { "$ref": "record-0.1.schema.json#/$defs/verdict" },
+        "reason": { "$ref": "#/$defs/claimReason" }
+      },
+      "if": { "properties": { "verdict": { "const": "pass" } } },
+      "then": { "not": { "required": ["reason"] } },
+      "else": { "required": ["reason"] }
+    },
+    "claimReason": {
+      "description": "The 0.1 claim reasons, and the DRAFT reason scan_tool_not_in_record (D.15).",
+      "anyOf": [
+        { "$ref": "record-0.1.schema.json#/$defs/claimReason" },
+        { "const": "scan_tool_not_in_record" }
+      ]
+    },
     "countedRuns": {
       "description": "D.13: one side of a baseline entry: the candidate runs with their counts, or why they could not be read.",
       "oneOf": [
@@ -13059,8 +13825,56 @@ var FILES = { "handback-block-0.1.schema.json": `{
           "type": "array",
           "items": { "$ref": "#/$defs/pathAnswer" }
         },
+        "workflowRuns": {
+          "description": "Job coverage for workflow runs explicitly cited in the report. Context only; it never affects claims or verdict.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/workflowRunCoverage" }
+        },
+        "workflowRunsTruncated": { "type": "boolean" },
         "advisories": { "type": "array", "items": { "$ref": "#/$defs/advisoryItem" } }
       }
+    },
+    "workflowRunCoverage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "runId",
+            "status",
+            "total",
+            "succeeded",
+            "skipped",
+            "failedOrCancelled",
+            "other",
+            "incomplete",
+            "skippedJobs",
+            "coverage"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "runId": { "type": "integer", "minimum": 1 },
+            "status": { "const": "ok" },
+            "total": { "type": "integer", "minimum": 0 },
+            "succeeded": { "type": "integer", "minimum": 0 },
+            "skipped": { "type": "integer", "minimum": 0 },
+            "failedOrCancelled": { "type": "integer", "minimum": 0 },
+            "other": { "type": "integer", "minimum": 0 },
+            "incomplete": { "type": "integer", "minimum": 0 },
+            "skippedJobs": { "type": "array", "items": { "type": "string" } },
+            "coverage": { "enum": ["full", "partial", "incomplete"] }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["runId", "status", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "runId": { "type": "integer", "minimum": 1 },
+            "status": { "const": "unreadable" },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
     },
     "pathAnswer": {
       "type": "object",
@@ -13460,6 +14274,7 @@ var PRECOMPILED = void 0;
 var addFormats = import_ajv_formats.default.default;
 var BLOCK_SCHEMA_FILE = "handback-block-0.1.schema.json";
 var RECORD_SCHEMA_FILE = "record-0.1.schema.json";
+var DRAFT_RECORD_SCHEMA_FILE = "record-0.2-draft.schema.json";
 function readSchema(file) {
   return JSON.parse(schemaText(file));
 }
@@ -13503,6 +14318,22 @@ function toSchemaErrors(errors) {
 }
 function validateBlock(value) {
   const validate = load().block;
+  return validate(value) ? [] : toSchemaErrors(validate.errors);
+}
+var draftRecord;
+var draftBlock;
+function draftValidators() {
+  if (draftRecord === void 0 || draftBlock === void 0) {
+    const ajv = createAjv();
+    ajv.addSchema(readSchema(DRAFT_RECORD_SCHEMA_FILE));
+    const id = schemaId(DRAFT_RECORD_SCHEMA_FILE);
+    draftRecord = ajv.getSchema(id);
+    draftBlock = ajv.getSchema(`${id}#/$defs/handbackBlock`);
+  }
+  return { record: draftRecord, block: draftBlock };
+}
+function validateDraftBlock(value) {
+  const validate = draftValidators().block;
   return validate(value) ? [] : toSchemaErrors(validate.errors);
 }
 
@@ -13551,7 +14382,7 @@ function versionSupported(version) {
     return major === "0" ? major === sMajor && minor === sMinor : major === sMajor;
   });
 }
-function readBlockContent(content) {
+function readBlockContent(content, options = {}) {
   let value;
   try {
     value = parseStrictJson(content);
@@ -13578,11 +14409,12 @@ function readBlockContent(content) {
       };
     }
   }
-  const schemaErrors = validateBlock(value);
+  const draft = options.draftBlocks === true && typeof value === "object" && value !== null && !Array.isArray(value) && value.dunstan === DRAFT_BLOCK_VERSION;
+  const schemaErrors = draft ? validateDraftBlock(value) : validateBlock(value);
   if (schemaErrors.length > 0) return { status: "invalid", errors: schemaErrors };
   return { status: "found", value, sha256: sha256Canonical(value) };
 }
-function extractHandbackBlock(reportText) {
+function extractHandbackBlock(reportText, options = {}) {
   const blocks = scanHandbackBlocks(reportText);
   if (blocks.length === 0) return { status: "missing" };
   if (blocks.length > 1) return { status: "ambiguous", count: blocks.length };
@@ -13595,7 +14427,7 @@ function extractHandbackBlock(reportText) {
       ]
     };
   }
-  return readBlockContent(block.content);
+  return readBlockContent(block.content, options);
 }
 
 // src/pipeline/check-pull-request.ts
@@ -13604,6 +14436,7 @@ function githubReaders(client) {
     pullRequest: (repository, number, options) => readPullRequest(client, repository, number, options),
     evidence: (input2) => readEvidence(client, input2),
     pathObjects: (input2) => readPathObjects(client, input2),
+    workflowRunJobs: (repository, runId) => readWorkflowRunJobs(client, repository, runId),
     restart: () => client.sources.clear()
   };
 }
@@ -13633,21 +14466,32 @@ async function checkAt(input2, pr) {
   const ownRuns = await input2.afterPullRequest?.(pr) ?? [];
   const report = await input2.report(pr);
   const text = new TextDecoder("utf-8").decode(report.bytes);
-  const block = input2.block ?? recordBlock(extractHandbackBlock(text));
+  const block = input2.block ?? recordBlock(
+    extractHandbackBlock(text, input2.draftBlocks === true ? { draftBlocks: true } : {})
+  );
   const found = block.status === "found" ? block.value : null;
   const proposed = input2.advisory === true ? extractClaims(text) : void 0;
+  const citedRuns = input2.advisory === true ? citedWorkflowRunIds(text, repository) : void 0;
   const evidence = await input2.readers.evidence({
     repository,
     pullRequest: pr,
     block: proposed === void 0 ? found : readingBlock(found, proposed, pr.evidence.headSha),
     excludedCheckRunIds: [...input2.excludedCheckRunIds ?? [], ...ownRuns],
-    ...input2.baseTests === true ? { baseTests: true } : {}
+    ...input2.baseTests === true ? { baseTests: true } : {},
+    ...input2.trailers === true ? { trailers: true } : {}
   });
   if (input2.testPaths !== void 0 && input2.testPaths.length > 0 && found !== null) {
     evidence.testPaths = { patterns: [...input2.testPaths] };
   }
   const paths = proposed === void 0 ? [] : pathsToRead(proposed, evidence, repository);
   const pathsAtHead = paths.length === 0 ? [] : await input2.readers.pathObjects({ repository, headSha: pr.evidence.headSha, paths });
+  const workflowRuns = [];
+  for (const runId of citedRuns?.ids ?? []) {
+    const jobs = await input2.readers.workflowRunJobs?.(repository, runId);
+    workflowRuns.push(
+      jobs == null ? { runId, status: "unreadable", reason: "jobs_unreadable" } : summarizeWorkflowRun(runId, jobs)
+    );
+  }
   return buildRecord({
     checker: input2.checker,
     report: { sha256: sha256Hex(report.bytes), source: report.source },
@@ -13656,7 +14500,12 @@ async function checkAt(input2, pr) {
     evidence,
     rerun: rerunCommands(input2.recordFile),
     ...input2.assurance === void 0 ? {} : { assurance: input2.assurance },
-    ...proposed === void 0 ? {} : { advisory: proposed, pathsAtHead },
+    ...proposed === void 0 ? {} : {
+      advisory: proposed,
+      pathsAtHead,
+      workflowRuns,
+      workflowRunsTruncated: citedRuns?.truncated ?? false
+    },
     ...input2.forge === void 0 ? {} : { forge: input2.forge }
   });
 }
@@ -13846,22 +14695,22 @@ function idOf(json) {
   return typeof id === "number" && Number.isSafeInteger(id) ? id : void 0;
 }
 async function createCheckRun(client, repository, headSha, body) {
-  const read = await client.read("check_runs", `/repos/${repository}/check-runs`, {
+  const read2 = await client.read("check_runs", `/repos/${repository}/check-runs`, {
     record: false,
     method: "POST",
     requestBody: JSON.stringify({ name: CHECK_NAME, head_sha: headSha, ...body })
   });
-  if (!read.ok) return { ok: false, error: read.error };
-  const id = idOf(read.json);
+  if (!read2.ok) return { ok: false, error: read2.error };
+  const id = idOf(read2.json);
   return id === void 0 ? { ok: false, error: "parse" } : { ok: true, id };
 }
 async function completeCheckRun(client, repository, id, conclusion, output) {
-  const read = await client.read("check_runs", `/repos/${repository}/check-runs/${id}`, {
+  const read2 = await client.read("check_runs", `/repos/${repository}/check-runs/${id}`, {
     record: false,
     method: "PATCH",
     requestBody: JSON.stringify({ status: "completed", conclusion, output })
   });
-  return read.ok ? { ok: true, id } : { ok: false, error: read.error };
+  return read2.ok ? { ok: true, id } : { ok: false, error: read2.error };
 }
 async function ownJobCheckRun(client, repository, env) {
   const runId = env.GITHUB_RUN_ID;
@@ -13870,13 +14719,13 @@ async function ownJobCheckRun(client, repository, env) {
   if (runId === void 0 || runner === void 0) return void 0;
   const matches = [];
   for (let page = 1; page <= 10; page++) {
-    const read = await client.read(
+    const read2 = await client.read(
       "workflow_runs",
       `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
       { record: false }
     );
-    if (!read.ok) return void 0;
-    const jobs = read.json?.jobs;
+    if (!read2.ok) return void 0;
+    const jobs = read2.json?.jobs;
     if (!Array.isArray(jobs)) return void 0;
     for (const job of jobs) {
       if (job.status !== "in_progress" || job.runner_name !== runner) continue;
@@ -14097,6 +14946,30 @@ function noteText(note) {
 }
 function isPossibleDisagreement(note) {
   return note.startsWith("differs:");
+}
+var TEST_COUNT_FIELD = /^\/tests\/([0-9]+)\/count$/;
+function testCountLine(claim, block, evidence) {
+  const index = TEST_COUNT_FIELD.exec(claim.field)?.[1];
+  const test = index === void 0 ? void 0 : block?.tests?.[Number(index)];
+  if (test === void 0 || test.record.kind !== "junit" || claim.verdict === "unverifiable") {
+    return void 0;
+  }
+  const observed = claim.observed;
+  if (typeof observed === "object" && observed !== null) {
+    const { executed, skipped: skipped2 } = observed;
+    return `declared ${test.count} = ${executed} executed + ${skipped2} skipped in the record`;
+  }
+  const record = test.record;
+  const entry = evidence.testRecords?.find(
+    (r) => r.record.workflow === record.workflow && r.record.job === record.job && r.record.artifact === record.artifact && r.record.path === record.path
+  );
+  const runs = entry?.status === "ok" ? entry.runs : [];
+  const skipped = new Set(runs.map((r) => r.skipped));
+  const only = [...skipped][0];
+  if (runs.length === 0 || skipped.size !== 1 || only === void 0 || only === 0) {
+    return void 0;
+  }
+  return `declared ${test.count}; the record holds ${String(observed)} executed and ${only} skipped test cases`;
 }
 
 // src/cli/context.ts
@@ -14390,6 +15263,27 @@ function remedyFor(claim, context) {
   if (!/^\/tests\/[0-9]+\/(?:count|failures)$/.test(claim.field)) return void 0;
   return remedyForReason(claim.reason, context);
 }
+var SARIF_UPLOAD = "Upload the scanner's SARIF file (--format sarif) as an artifact in CI, and name it in the block: its workflow, job, artifact and path";
+var SCAN_REMEDIES = {
+  count_mismatch: line(
+    "the record holds another count: declare the count the record holds, or fix the findings and let CI scan the head again."
+  ),
+  record_not_found: line(
+    `no run of the named workflow at the head uploaded that artifact from that job. ${SARIF_UPLOAD}.`
+  ),
+  local_run_not_in_record: line(`this count is from a local scan. ${SARIF_UPLOAD}.`),
+  scan_tool_not_in_record: line(
+    "the SARIF file holds no run of that tool: name the tool exactly as its SARIF names it (tool.driver.name), or name the artifact that holds its SARIF file."
+  ),
+  no_comparable_record_field: line(
+    `this record's kind has nothing Dunstan can compare. ${SARIF_UPLOAD}, as a sarif record; for a scan that left no file in CI, declare {"kind": "local"}.`
+  ),
+  record_producer_changed_by_pr: line(
+    "This pull request changes the workflow that produced the SARIF file, so the record is its own evidence. Land the workflow change separately, then declare the count."
+  ),
+  record_ambiguous: line("Several runs at the head disagree on the count."),
+  "source_unreadable:artifact": ({ hasToken }) => hasToken ? "the run uploaded the SARIF file, but it could not be read: it expired, was uploaded outside the latest attempt of the named job, the job had not completed, or the file is not SARIF 2.1.0 within the checker's limits. Re-run the job to upload it again, or check again once the job completes." : "GitHub answers an artifact download only with a token (401 without one, even on a public repository). Check again with GITHUB_TOKEN set to a token that can read the repository, with actions: read."
+};
 
 // src/action/outcome.ts
 function conclusionFor(verdict, unverifiable3) {
@@ -14421,9 +15315,11 @@ function titleFor(record) {
   const reasons = [...new Set(open.map((c) => c.reason ?? ""))].join(", ");
   return `${p.verdict}: ${open.length} of ${total} claims (${reasons})`.slice(0, 250);
 }
-function claimRow(c, context) {
+function claimRow(c, block, evidence, context) {
   const verdict = c.verdict === "pass" ? "pass" : `**${c.verdict}**`;
-  const row = `| <code>${escapeHtml(c.id)}</code> | ${code(c.declared)} | ${code(c.observed)} | ${verdict} | ${c.reason === void 0 ? "" : `<code>${escapeHtml(c.reason)}</code>`} |`;
+  const countLine = testCountLine(c, block, evidence);
+  const observed = countLine === void 0 ? code(c.observed) : escapeHtml(countLine);
+  const row = `| <code>${escapeHtml(c.id)}</code> | ${code(c.declared)} | ${observed} | ${verdict} | ${c.reason === void 0 ? "" : `<code>${escapeHtml(c.reason)}</code>`} |`;
   const remedy = remedyFor(c, context);
   return remedy === void 0 ? row : `${row}
 | \u21B3 remedy | | | | ${escapeHtml(remedy)} |`;
@@ -14475,14 +15371,44 @@ function advisorySection2(section) {
   if (shown.length > 0) {
     head.push("", "| Note | Kind | Value | Observed | Clause |", "| --- | --- | --- | --- | --- |");
   }
-  return {
-    head,
-    items: shown.map(
-      (a) => `| ${escapeHtml(noteText(a.note))} | <code>${a.kind}</code> | ${code(a.value)} | ${code(a.observed)} | ${code(a.clause)} |`
-    ),
-    max: ADVISORY_ROWS,
-    more: (n) => `${plural(n, "more possible disagreement is", "more possible disagreements are")} in the record.`
-  };
+  const sections = [
+    {
+      head,
+      items: shown.map(
+        (a) => `| ${escapeHtml(noteText(a.note))} | <code>${a.kind}</code> | ${code(a.value)} | ${code(a.observed)} | ${code(a.clause)} |`
+      ),
+      max: ADVISORY_ROWS,
+      more: (n) => `${plural(n, "more possible disagreement is", "more possible disagreements are")} in the record.`
+    }
+  ];
+  const workflowRuns = section.workflowRuns ?? [];
+  if (workflowRuns.length > 0 || section.workflowRunsTruncated === true) {
+    const runLines = workflowRuns.map((run) => {
+      if (run.status === "unreadable") {
+        return `- Run ${run.runId}: coverage unknown (${escapeHtml(run.reason)}).`;
+      }
+      const details = [
+        `${run.total} jobs`,
+        `${run.succeeded} succeeded`,
+        `${run.skipped} skipped`,
+        `${run.failedOrCancelled} failed/cancelled`,
+        `${run.other} other`,
+        ...run.incomplete > 0 ? [`${run.incomplete} incomplete`] : [],
+        ...run.skippedJobs.length > 0 ? [`skipped: ${run.skippedJobs.map(escapeHtml).join(", ")}`] : []
+      ].join("; ");
+      return `- Run ${run.runId}: **${run.coverage}** evidence; ${details}.`;
+    });
+    if (section.workflowRunsTruncated === true) {
+      runLines.push("- Only the lowest 20 cited run ids were inspected.");
+    }
+    sections.push({
+      head: ["### Cited workflow run coverage (context only)", ""],
+      items: runLines,
+      max: 20,
+      more: (n) => `${plural(n, "more cited run is", "more cited runs are")} in the record.`
+    });
+  }
+  return sections;
 }
 function renderSummary(outcome) {
   const head = [`## dunstan: ${outcome.conclusion}`, ""];
@@ -14518,7 +15444,7 @@ function renderSummary(outcome) {
       head.push(
         `| Advisory (DRAFT, not part of the verdict) | ${notes.length} advisories: ${count("agrees")} agree; ${count("agrees_by_name")} agree by name only; ${count("differs")} ${POSSIBLE_DISAGREEMENT}; ${count("unanswered")} unanswered. Extractor ${escapeHtml(p.advisory.extractor.version)}, comparison ${escapeHtml(p.advisory.comparison.version)}, precision ${escapeHtml(precisionText(p.advisory.precision))}. Each is in the record. |`
       );
-      tail.push(advisorySection2(p.advisory));
+      tail.push(...advisorySection2(p.advisory));
     }
     head.push("");
     const unread2 = p.evidence.sources.filter((s) => s.error !== void 0);
@@ -14548,7 +15474,8 @@ function renderSummary(outcome) {
     });
   }
   const claims = record?.predicate.claims ?? [];
-  const table = claims.length === 0 ? void 0 : {
+  const block = record?.predicate.block.status === "found" ? record.predicate.block.value : null;
+  const table = claims.length === 0 || record === void 0 ? void 0 : {
     head: [
       "### Claims",
       "",
@@ -14556,7 +15483,10 @@ function renderSummary(outcome) {
       "| --- | --- | --- | --- | --- |"
     ],
     items: claims.map(
-      (c) => claimRow(c, { hasToken: outcome.hasToken ?? true, caller: "cli" })
+      (c) => claimRow(c, block, record.predicate.evidence, {
+        hasToken: outcome.hasToken ?? true,
+        caller: "cli"
+      })
     ),
     more: (n) => `${plural(n, "more claim is", "more claims are")} in the record (summary size limit).`
   };

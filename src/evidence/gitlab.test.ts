@@ -31,7 +31,7 @@ import { PullRequestMoved, PullRequestUnreadable } from './github.js';
 import { GITLAB_PROJECT, reportFromMergeRequestDescription } from './gitlab.js';
 import { GitLabClient } from './http.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.26', digest: { sha256: '0'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.27', digest: { sha256: '0'.repeat(64) } };
 // Not a real token, and not in GitLab's token format, so no secret scanner reads it as one.
 const TOKEN = 'fake-gitlab-token-NEVER-IN-A-RECORD';
 
@@ -116,7 +116,7 @@ describe('a merged merge request', () => {
     const { record } = await checkMr(scenario());
     const p = record.predicate;
     expect(record.predicateType).toBe('https://barglabs.ai/dunstan/record/v0.1-gitlab');
-    expect(p.spec).toBe('0.1.13-gitlab-0.1');
+    expect(p.spec).toBe('0.1.14-gitlab-0.1');
     expect(p.subject).toEqual({
       repository: GL_PROJECT,
       pullRequest: 1,
@@ -813,7 +813,7 @@ describe('junit test records from a job artifact (profile G.3, testRecords)', ()
       {
         record: JUNIT_RECORD,
         status: 'ok',
-        runs: [{ runId: 12, runAttempt: 1, executed: 4, failed: 2 }],
+        runs: [{ runId: 12, runAttempt: 1, executed: 4, skipped: 1, failed: 2 }],
       },
     ]);
     expect(countRows(record)).toEqual([

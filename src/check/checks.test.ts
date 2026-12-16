@@ -6,6 +6,7 @@ import { countedCheckRuns, overallVerdict, runChecks } from './index.js';
 import type {
   Block,
   CheckRun,
+  Claim,
   CloseBaseEvidence,
   CloseEvent,
   CloseEventsEvidence,
@@ -1803,6 +1804,140 @@ describe('a test record produced by a workflow the pull request changes', () => 
       ['count:/tests/0/count', 'unverifiable', 'record_producer_changed_by_pr'],
       ['count:/tests/1/count', 'pass', undefined],
     ]);
+  });
+});
+
+// Spec 0.1.14, section 7.5: a declared test count passes when it equals the record's
+// executed test cases, or their sum with the skipped test cases of the same JUnit file. The pass
+// that counts skipped cases names both numbers in its observed value; every other row is as before.
+describe('a declared test count that includes the record skipped test cases', () => {
+  const junit = {
+    kind: 'junit',
+    workflow: '.github/workflows/ci.yml',
+    job: 'test',
+    artifact: 'junit-report',
+    path: 'junit.xml',
+  } as const;
+  type Run = { runId: number; executed: number; skipped?: number; failed: number };
+  const records = (...runs: Run[]): TestRecordEvidence[] => [
+    { record: junit, status: 'ok', runs: runs.map((r) => ({ runAttempt: 1, ...r })) },
+  ];
+  const claims = (count: number, failures: number | undefined, testRecords: TestRecordEvidence[]) =>
+    runChecks(
+      block({
+        tests: [
+          {
+            command: 'pnpm test',
+            count,
+            ...(failures === undefined ? {} : { failures }),
+            record: junit,
+          },
+        ],
+      }),
+      evidence({ testRecords }),
+      REPO,
+    ).filter((c) => c.field.startsWith('/tests/'));
+  const countRow = (count: number, testRecords: TestRecordEvidence[]) =>
+    claims(count, undefined, testRecords)[0] as Claim;
+  // A consumer's record: 1070 test cases, 3 of them skipped, none failed.
+  const BEDE = records({ runId: 1, executed: 1067, skipped: 3, failed: 0 });
+
+  it('passes a total of executed and skipped, and the row names 1070, 1067 and 3', () => {
+    expect(countRow(1070, BEDE)).toEqual({
+      id: 'count:/tests/0/count',
+      check: 'count',
+      field: '/tests/0/count',
+      declared: 1070,
+      observed: { executed: 1067, skipped: 3 },
+      verdict: 'pass',
+    });
+  });
+
+  it('passes the executed count, with the observed value as before', () => {
+    expect(countRow(1067, BEDE)).toEqual({
+      id: 'count:/tests/0/count',
+      check: 'count',
+      field: '/tests/0/count',
+      declared: 1067,
+      observed: 1067,
+      verdict: 'pass',
+    });
+  });
+
+  it('fails any other total with count_mismatch and the executed count observed, as before', () => {
+    for (const declared of [1071, 1069, 1068, 0]) {
+      expect(countRow(declared, BEDE)).toEqual({
+        id: 'count:/tests/0/count',
+        check: 'count',
+        field: '/tests/0/count',
+        declared,
+        observed: 1067,
+        verdict: 'fail',
+        reason: 'count_mismatch',
+      });
+    }
+  });
+
+  it('with no skipped test case, passes the executed count and fails one more', () => {
+    const none = records({ runId: 1, executed: 40, skipped: 0, failed: 0 });
+    expect([countRow(40, none).verdict, countRow(40, none).reason]).toEqual(['pass', undefined]);
+    expect([countRow(41, none).verdict, countRow(41, none).reason]).toEqual([
+      'fail',
+      'count_mismatch',
+    ]);
+  });
+
+  it('reads a run with no skipped member, as a record written before 0.1.14 holds, as before', () => {
+    const old = records({ runId: 1, executed: 1067, failed: 0 });
+    expect([countRow(1067, old).verdict, countRow(1067, old).observed]).toEqual(['pass', 1067]);
+    expect([countRow(1070, old).verdict, countRow(1070, old).reason]).toEqual([
+      'fail',
+      'count_mismatch',
+    ]);
+  });
+
+  it('never picks the run that makes the total pass: runs that disagree on skipped are ambiguous', () => {
+    const split = records(
+      { runId: 1, executed: 1067, skipped: 3, failed: 0 },
+      { runId: 2, executed: 1067, skipped: 5, failed: 0 },
+    );
+    for (const declared of [1070, 1072]) {
+      expect(countRow(declared, split)).toEqual({
+        id: 'count:/tests/0/count',
+        check: 'count',
+        field: '/tests/0/count',
+        declared,
+        observed: null,
+        verdict: 'unverifiable',
+        reason: 'record_ambiguous',
+      });
+    }
+    // The executed count they agree on still passes, and a total no run gives still fails.
+    expect([countRow(1067, split).verdict, countRow(1067, split).observed]).toEqual(['pass', 1067]);
+    expect([countRow(1080, split).verdict, countRow(1080, split).reason]).toEqual([
+      'fail',
+      'count_mismatch',
+    ]);
+  });
+
+  it('passes a total with skipped cases when every candidate run agrees on both numbers', () => {
+    const agree = records(
+      { runId: 1, executed: 1067, skipped: 3, failed: 0 },
+      { runId: 2, executed: 1067, skipped: 3, failed: 0 },
+    );
+    expect(countRow(1070, agree).verdict).toBe('pass');
+    expect(countRow(1070, agree).observed).toEqual({ executed: 1067, skipped: 3 });
+  });
+
+  it('leaves failures rows unaffected by skipped test cases', () => {
+    const failing = records({ runId: 1, executed: 1067, skipped: 3, failed: 2 });
+    const failures = (n: number) =>
+      claims(1070, n, failing)
+        .filter((c) => c.id === 'count:/tests/0/failures')
+        .map((c) => [c.verdict, c.observed, c.reason]);
+    expect(failures(2)).toEqual([['pass', 2, undefined]]);
+    expect(failures(5)).toEqual([['fail', 2, 'count_mismatch']]);
+    expect(failures(0)).toEqual([['fail', 2, 'count_mismatch']]);
   });
 });
 

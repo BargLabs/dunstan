@@ -27,7 +27,7 @@ usage:
                 (--report-file <path|-> | --report-pr-body | --report-comment-author <login>)
                 [--out <record.json>] [--sign-key <path> --signer <principal>]
                 [--exclude-check-run <id>]... [--advisory] [--base-tests]
-                [--test-paths <pattern>]...
+                [--test-paths <pattern>]... [--draft-scans] [--trailers]
   dunstan check --gitlab-project <namespace/project> --mr <iid> [--gitlab-host <host>]
                 (--report-file <path|-> | --report-mr-description)
                 [--out <record.json>] [--sign-key <path> --signer <principal>]
@@ -61,6 +61,12 @@ check     reads the pull request, the named report and the evidence its block ne
           --test-paths names a file pattern you count as tests (*_test.go, src/**/*.test.ts),
           once per pattern; each changed test file is printed as context and the record keeps
           the patterns (DRAFT 0.2.0, spec D.14). They never change the verdict.
+          --draft-scans reads a DRAFT block ("dunstan": "0.2-draft") and compares each of its
+          scans (a scanner's finding count) with the SARIF file CI uploaded (DRAFT 0.2.0, spec
+          D.15). The scan rows never change the verdict.
+          --trailers also reads the pull request's commit message bodies and keeps their
+          Agent-Logs-Url, Co-Authored-By and Assisted-by trailers, printed after the verdict as
+          context (DRAFT 0.2.0, spec D.16). A link is never fetched; no trailer is evidence.
           GitLab (profile 0.1): --gitlab-project and --mr check a merge request on
           gitlab.com, or on --gitlab-host; --report-mr-description reads its description.
           GITLAB_TOKEN is optional. Checks are the head pipeline's jobs and bridges, less each

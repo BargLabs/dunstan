@@ -29,6 +29,7 @@ import {
   type Precision,
   precisionFor,
 } from './precision.js';
+import type { WorkflowRunCoverage } from './workflow-runs.js';
 
 export interface Advisory {
   clause: string;
@@ -68,6 +69,9 @@ export interface AdvisorySection {
   differsAccuracy: DiffersAccuracy | null;
   // Comparison 0.3.0: one answer per path in `pathsToRead`, in code-unit order of path.
   pathsAtHead: PathAnswer[];
+  // Jobs of workflow runs explicitly cited in the report. This is context only and never a claim.
+  workflowRuns?: WorkflowRunCoverage[];
+  workflowRunsTruncated?: boolean;
   advisories: Advisory[];
 }
 
@@ -319,6 +323,8 @@ export function advisorySection(
   evidence: Evidence,
   repository: string,
   answered: readonly PathAnswer[],
+  workflowRuns: readonly WorkflowRunCoverage[] = [],
+  workflowRunsTruncated = false,
 ): AdvisorySection {
   const pathsAtHead = answersFor(pathsToRead(proposed, evidence, repository), answered);
   return {
@@ -327,6 +333,9 @@ export function advisorySection(
     precision: precisionFor(EXTRACTOR.digest.sha256),
     differsAccuracy: differsAccuracyFor(EXTRACTOR.digest.sha256, COMPARISON.version),
     pathsAtHead,
+    ...(workflowRuns.length > 0 || workflowRunsTruncated
+      ? { workflowRuns: [...workflowRuns], workflowRunsTruncated }
+      : {}),
     advisories: adviseClaims(proposed, evidence, repository, pathsAtHead),
   };
 }

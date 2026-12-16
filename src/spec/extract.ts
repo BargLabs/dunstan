@@ -1,10 +1,10 @@
 // Finds the declared block in a completion report (spec/claim-format.md section 2). The scanner is
 // the spec's line algorithm, not a general Markdown parser, so every checker finds the same blocks.
 
-import { BLOCK_INFO_STRING, SUPPORTED_BLOCK_VERSIONS } from './constants.js';
+import { BLOCK_INFO_STRING, DRAFT_BLOCK_VERSION, SUPPORTED_BLOCK_VERSIONS } from './constants.js';
 import { sha256Canonical } from './jcs.js';
 import { JsonReadError, type JsonValue, parseStrictJson } from './json.js';
-import { validateBlock } from './schema.js';
+import { validateBlock, validateDraftBlock } from './schema.js';
 
 export type BlockErrorCode =
   | 'unterminated_fence'
@@ -90,7 +90,13 @@ function versionSupported(version: string): boolean {
   });
 }
 
-export function readBlockContent(content: string): ExtractResult {
+export interface ReadOptions {
+  // Read a DRAFT block (`"dunstan": "0.2-draft"`, DRAFT 0.2.0, D.15) against the DRAFT block shape.
+  // Off by default: a DRAFT block is then read as any other block is, and is invalid.
+  draftBlocks?: boolean;
+}
+
+export function readBlockContent(content: string, options: ReadOptions = {}): ExtractResult {
   let value: JsonValue;
   try {
     value = parseStrictJson(content);
@@ -119,12 +125,18 @@ export function readBlockContent(content: string): ExtractResult {
     }
   }
 
-  const schemaErrors = validateBlock(value);
+  const draft =
+    options.draftBlocks === true &&
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    value.dunstan === DRAFT_BLOCK_VERSION;
+  const schemaErrors = draft ? validateDraftBlock(value) : validateBlock(value);
   if (schemaErrors.length > 0) return { status: 'invalid', errors: schemaErrors };
   return { status: 'found', value, sha256: sha256Canonical(value) };
 }
 
-export function extractHandbackBlock(reportText: string): ExtractResult {
+export function extractHandbackBlock(reportText: string, options: ReadOptions = {}): ExtractResult {
   const blocks = scanHandbackBlocks(reportText);
   if (blocks.length === 0) return { status: 'missing' };
   if (blocks.length > 1) return { status: 'ambiguous', count: blocks.length };
@@ -137,5 +149,5 @@ export function extractHandbackBlock(reportText: string): ExtractResult {
       ],
     };
   }
-  return readBlockContent(block.content);
+  return readBlockContent(block.content, options);
 }

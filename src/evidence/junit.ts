@@ -31,8 +31,8 @@ export interface JunitRoot {
 }
 
 export interface JunitScan extends JunitCounts {
-  // Test cases with a `skipped` child. Read only for a baseline (DRAFT 0.2.0, D.13); no 0.1 count
-  // or record member holds it.
+  // Test cases with a `skipped` child. A 0.1 record holds it for each candidate run (spec 0.1.14),
+  // and a baseline for each side (DRAFT 0.2.0, D.13).
   skipped: number;
   root: JunitRoot;
 }
@@ -42,7 +42,8 @@ export function countJunit(xml: string): JunitCounts {
   return { executed, failed };
 }
 
-// The counts with skipped test cases, for a baseline (DRAFT 0.2.0, D.13).
+// The counts with skipped test cases, as a record's candidate runs hold them (spec 0.1.14) and a
+// baseline's (DRAFT 0.2.0, D.13). `dunstan template` declares from countJunit, which is unchanged.
 export function countJunitWithSkipped(xml: string): JunitCounts & { skipped: number } {
   const { executed, skipped, failed } = scanJunit(xml);
   return { executed, skipped, failed };

@@ -14,6 +14,17 @@ or gate decides what blocks.
 (England and Wales, 17501363). Privacy notice: <https://www.barglabs.ai/privacy/dunstan-hosted>;
 terms: <https://www.barglabs.ai/terms/dunstan-hosted>.
 
+## Getting a key
+
+There is no self-serve sign-up yet. Install the App on the account that owns the repository
+(<https://github.com/apps/darz-by-barg-labs>), then email team@barglabs.ai with the subject
+"Dunstan hosted key", naming that account. Barg Labs issues one key per installation; it is shown to
+you once and stored only as its SHA-256. The base URL comes with the key.
+
+A trial key, under the free first offer, works for one repository and stops working 30 days after it
+is issued. Records already stored with it follow your installation's retention, as below; they are
+not deleted when the key expires.
+
 ## What is read
 
 For the one pull request named in a request, and nothing else, the App reads:
@@ -97,7 +108,8 @@ installation token for the named repository only, with the same read permissions
 | --- | --- | --- |
 | The signed record and its signature | R2, in the EU jurisdiction | Your installation's retention: 90 days by default, down to 0 |
 | Your installation: its id, the account login, its retention | D1 | Until you uninstall the App |
-| Your API keys, as SHA-256 hashes | D1 | Until you uninstall the App |
+| Your API keys, as SHA-256 hashes, each with its expiry and the repository it is for, if any | D1 | Until it expires, is revoked, or you uninstall the App |
+| Request logs: one line for a request that failed inside the Worker (the error's type and where in the code it was thrown, never its message), and one line of counts for each daily sweep | Cloudflare (Workers Logs) | 7 days |
 
 A record carries the block (your claims), the repository and pull request numbers, the changed-file
 paths, check and workflow names, deployment environment names, commit ids, and the SHA-256 of each
@@ -113,6 +125,12 @@ one.
   deletes your keys and every stored record at once. If that delivery never arrives or the deletion
   is interrupted, the daily sweep (which also asks GitHub whether each installation still exists)
   finishes it. Stated window: **within 24 hours of the uninstall**.
+
+Request logs hold no API key, no report, no record, no request or response body and no repository
+content. Cloudflare's per-request invocation logs, which describe each request and response, are
+turned off (`invocation_logs = false` in `hosted/wrangler.toml`), and so are traces. The Worker's two
+log lines are held to their form by `hosted/test/logging.test.ts`. Cloudflare keeps Workers Logs
+for 7 days (<https://developers.cloudflare.com/workers/observability/logs/workers-logs/#limits>).
 
 To change your retention, ask Barg Labs; the operator sets it (`hosted/scripts/set-retention.ts`).
 
@@ -161,7 +179,9 @@ The answer, `200`:
 byte for byte. `id` and `expiresAt` are `null` when your retention is 0.
 
 Errors are HTTP errors, `{"error": {"code", "message"}}`, and never carry a verdict or a record:
-`400` a malformed request, `401` no valid key, `403` the installation cannot be used, `404` a
+`400` a malformed request, `401` no valid key (`unauthorized`) or a key that has expired
+(`key_expired`), `403` the installation cannot be used, or the key is for another repository
+(`key_not_for_repository`; owner and name are compared without regard to case), `404` a
 repository or pull request the installation cannot read, `409` a pull request that moved while it
 was checked and again when checked once more (`pull_request_moved`, spec section 6), `413` a body
 over 1 MiB, `502` GitHub did not answer, `500` anything else.
@@ -169,11 +189,14 @@ over 1 MiB, `502` GitHub did not answer, `500` anything else.
 ### `GET /v0.1/records/:id`
 
 A stored record, within retention, for the installation the key belongs to:
-`{id, record, signature, rerun, expiresAt}`.
+`{id, record, signature, rerun, expiresAt}`. A key for one repository reads that repository's
+records only; any other answers `404`. An expired key gets `401` `key_expired` here too.
 
 ### `GET /v0.1/health`
 
-`{"status": "ok", "checker": {"name", "version", "digest": {"sha256"}}, "spec": "0.1.4"}`. The digest
+`{"status": "ok", "checker": {"name", "version", "digest": {"sha256"}}, "spec"}`. `spec` is the
+specification version the running checker implements: `SPEC_VERSION` in `src/spec/constants.ts` at
+the deployed commit. The digest
 is the SHA-256 of the Worker bundle that is running (`hosted/dist/checker.mjs`, built by
 `pnpm build:hosted`); it is the `checker.digest` every hosted record carries. The build is
 deterministic: check out the commit, run `pnpm install --frozen-lockfile && pnpm build:hosted`, and

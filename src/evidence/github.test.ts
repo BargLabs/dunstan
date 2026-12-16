@@ -218,7 +218,7 @@ describe('readEvidence', () => {
       {
         record: JUNIT,
         status: 'ok',
-        runs: [{ runId: 501, runAttempt: 2, executed: 4, failed: 2 }],
+        runs: [{ runId: 501, runAttempt: 2, executed: 4, skipped: 1, failed: 2 }],
       },
     ]);
     expect(evidence.deployments).toEqual([
@@ -1457,7 +1457,7 @@ describe('readEvidence', () => {
       expect(evidence.testRecords?.[0]).toEqual({
         record: JUNIT,
         status: 'ok',
-        runs: [{ runId: 501, runAttempt: 2, executed: 4, failed: 2 }],
+        runs: [{ runId: 501, runAttempt: 2, executed: 4, skipped: 1, failed: 2 }],
       });
       expect(fake.requests.some((r) => r.startsWith(ZIP))).toBe(true);
     });
@@ -1473,7 +1473,7 @@ describe('readEvidence', () => {
         expect(evidence.testRecords?.[0]).toEqual({
           record: JUNIT,
           status: 'ok',
-          runs: [{ runId: 501, runAttempt: 2, executed: 4, failed: 2 }],
+          runs: [{ runId: 501, runAttempt: 2, executed: 4, skipped: 1, failed: 2 }],
         });
       }
     });
@@ -1587,7 +1587,7 @@ describe('readEvidence', () => {
           expect(evidence.testRecords?.[0]).toEqual({
             record: JUNIT,
             status: 'ok',
-            runs: [{ runId: 501, runAttempt: 2, executed: 3, failed: 1 }],
+            runs: [{ runId: 501, runAttempt: 2, executed: 3, skipped: 1, failed: 1 }],
           });
           expect(counts(evidence)).toEqual([
             ['pass', undefined],

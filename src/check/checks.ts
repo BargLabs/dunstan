@@ -21,7 +21,10 @@ import type {
   JunitRecord,
   Reference,
   ReferenceEvidence,
+  SarifRecord,
+  ScanRun,
   TestRecordEvidence,
+  TestRecordRun,
   Unread,
 } from './types.js';
 
@@ -327,6 +330,31 @@ function countRow(
     : fail('count', field, declared, observed, 'count_mismatch');
 }
 
+// `count:/tests/<i>/count` (spec 0.1.14, section 7.5). The executed count is decided as every count
+// is (countRow). A total it does not match also passes if it is the executed count plus the
+// skipped test cases of the same file, in every candidate run, and that row's observed value names
+// both numbers. Runs that disagree on whether the total is that sum are `record_ambiguous`: no run
+// is picked to make a declaration pass. A run with no `skipped` member (a record written before
+// 0.1.14) never gives the sum, so such a record is decided as it was.
+function testCountRow(
+  field: string,
+  declared: number,
+  evidence: TestRecordEvidence | undefined,
+): Claim {
+  const row = countRow(field, declared, evidence, (run) => run.executed);
+  if (row.reason !== 'count_mismatch' || evidence?.status !== 'ok') return row;
+  const executed = row.observed as number;
+  const sums = evidence.runs.map(
+    (run) => run.skipped !== undefined && run.skipped > 0 && executed + run.skipped === declared,
+  );
+  if (sums.every((sum) => sum)) {
+    const skipped = (evidence.runs[0] as TestRecordRun & { skipped: number }).skipped;
+    return pass('count', field, declared, { executed, skipped });
+  }
+  if (sums.some((sum) => sum)) return unverifiable('count', field, declared, 'record_ambiguous');
+  return row;
+}
+
 // Why a `junit` record cannot be compared, if the changed files say so (spec 0.1.10, section 7.5).
 // On `pull_request`, GitHub runs the workflow file as the pull request has it, so a pull request that
 // changes the record's workflow, as a path or a previous path, wrote its own evidence:
@@ -334,8 +362,12 @@ function countRow(
 // Otherwise, a list that is absent, unreadable or incomplete cannot show the workflow unchanged, and
 // the rows take its reason, the one the scope rows give. Only the workflow file's own path is read;
 // what it calls or runs is not (section 14). Exported for `dunstan template --tests-ci`, which,
-// when it has read the changed files, declares no counts this refuses.
-export function producerReason(record: JunitRecord, evidence: Evidence): string | undefined {
+// when it has read the changed files, declares no counts this refuses. A DRAFT `sarif` record
+// (D.15) is read by the same rule.
+export function producerReason(
+  record: Pick<JunitRecord, 'workflow'>,
+  evidence: Evidence,
+): string | undefined {
   const files = evidence.files;
   if (files === undefined) return absentSection('files');
   if (files.status !== 'ok') return unreadReason(files);
@@ -373,7 +405,7 @@ function checkTests(block: Block, evidence: Evidence): Claim[] {
       return;
     }
     const entry = evidence.testRecords?.find((r) => sameRecord(r.record, record));
-    rows.push(countRow(countField, test.count, entry, (run) => run.executed));
+    rows.push(testCountRow(countField, test.count, entry));
     if (test.failures !== undefined) {
       rows.push(countRow(failuresField, test.failures, entry, (run) => run.failed));
     }
@@ -540,6 +572,68 @@ function checkChecks(block: Block, evidence: Evidence): Claim[] {
 
 export function checkCounts(block: Block, evidence: Evidence): Claim[] {
   return [...checkTests(block, evidence), ...checkChecks(block, evidence)];
+}
+
+// ---------------------------------------------------------------- DRAFT D.15 scanner findings
+
+function sameScanRecord(a: SarifRecord, b: SarifRecord): boolean {
+  return (
+    a.kind === b.kind &&
+    a.workflow === b.workflow &&
+    a.job === b.job &&
+    a.artifact === b.artifact &&
+    a.path === b.path
+  );
+}
+
+// What one candidate run's file says of `tool`: the findings of every SARIF run whose driver is
+// named exactly `tool`, summed, or null when no run is.
+function toolFindings(run: ScanRun, tool: string): number | null {
+  const matched = run.tools.filter((t) => t.name === tool);
+  return matched.length === 0 ? null : matched.reduce((sum, t) => sum + t.findings, 0);
+}
+
+// One row per `scans[i]` of a DRAFT block (DRAFT 0.2.0, D.15), `count:/scans/<i>/findings`. The
+// candidate runs, the producer rule and the read statuses are section 7.5's for a `junit` record;
+// then the tool, then the count, both as the operator ruled. A 0.1 block has no `scans`, so no row. The
+// rows are not part of the overall verdict (verdictClaims).
+export function checkScans(block: Block, evidence: Evidence): Claim[] {
+  return (block.scans ?? []).map((scan, i): Claim => {
+    const field = `/scans/${i}/findings`;
+    const declared = scan.findings;
+    if (scan.record.kind !== 'sarif') {
+      const reason =
+        scan.record.kind === 'local' ? 'local_run_not_in_record' : 'no_comparable_record_field';
+      return unverifiable('count', field, declared, reason);
+    }
+    const record = scan.record as SarifRecord;
+    const producer = producerReason(record, evidence);
+    if (producer !== undefined) return unverifiable('count', field, declared, producer);
+    const entry = evidence.scanRecords?.find((r) => sameScanRecord(r.record, record));
+    if (entry === undefined) {
+      return unverifiable('count', field, declared, absentSection('scanRecords'));
+    }
+    if (entry.status !== 'ok') return unverifiable('count', field, declared, unreadReason(entry));
+    if (entry.runs.length === 0) return unverifiable('count', field, declared, 'record_not_found');
+    const answers = new Set(entry.runs.map((run) => toolFindings(run, scan.tool)));
+    if (answers.size > 1) return unverifiable('count', field, declared, 'record_ambiguous');
+    const observed = [...answers][0] as number | null;
+    if (observed === null) return unverifiable('count', field, declared, 'scan_tool_not_in_record');
+    return observed === declared
+      ? pass('count', field, declared, observed)
+      : fail('count', field, declared, observed, 'count_mismatch');
+  });
+}
+
+// A row of DRAFT D.15, which the overall verdict leaves out in this draft.
+export function isScanRow(claim: Claim): boolean {
+  return claim.field.startsWith('/scans/');
+}
+
+// The rows the overall verdict (section 8) is a function of: every row but a D.15 scan row. A 0.1
+// record has none, so for it this is every row.
+export function verdictClaims(claims: readonly Claim[]): Claim[] {
+  return claims.filter((c) => !isScanRow(c));
 }
 
 // ---------------------------------------------------------------- 7.6 time

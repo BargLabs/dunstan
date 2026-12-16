@@ -59,6 +59,8 @@ export interface TemplateOptions {
   cwd: string;
   // The ref the pull request merges into. Absent: the remote's default branch, origin/HEAD.
   base?: string | undefined;
+  // Permit an explicitly requested template for a historical detached commit.
+  allowDetached?: boolean | undefined;
   tests?: TestsSource | undefined;
   // Who reads the notes and errors: their instructions name flags or tool inputs (./wording.ts).
   caller: Caller;
@@ -215,16 +217,40 @@ export function headCommit(cwd: string): string {
   return head;
 }
 
+// The entries of `git status --porcelain -z`, told apart (#200): an untracked file (`??`) is not a
+// change that is not committed, and a block is no less right for one beside it. Each entry is
+// `XY path` ended by NUL, with no quoting; a rename or copy (R or C in either column) is followed by
+// its old path as a field of its own, which is skipped, not counted. Ignored files are not listed.
+function workingTree(porcelain: string): { tracked: number; untracked: number } {
+  const fields = porcelain.split('\0');
+  let tracked = 0;
+  let untracked = 0;
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i] as string;
+    if (entry.length < 3) continue;
+    const xy = entry.slice(0, 2);
+    if (xy === '??') {
+      untracked++;
+    } else if (xy !== '!!') {
+      tracked++;
+      if (/[RC]/.test(xy)) i++;
+    }
+  }
+  return { tracked, untracked };
+}
+
 export function templateBlock(options: TemplateOptions): Template {
   const { cwd, caller } = options;
   const head = headCommit(cwd);
   const symbolic = git(cwd, ['symbolic-ref', '--quiet', 'HEAD']);
-  if (!symbolic.ok) {
+  if (!symbolic.ok && options.allowDetached !== true) {
     throw new TemplateError(
       `HEAD is detached at ${head}: check out the branch the pull request is from`,
     );
   }
-  const branch = symbolic.stdout.trim().replace(/^refs\/heads\//, '');
+  const branch = symbolic.ok
+    ? symbolic.stdout.trim().replace(/^refs\/heads\//, '')
+    : `detached HEAD ${head}`;
 
   if (options.base?.startsWith('-')) {
     throw new TemplateError(`${phrase(caller, 'baseName')} ${options.base} is not a ref`);
@@ -273,9 +299,22 @@ export function templateBlock(options: TemplateOptions): Template {
     `this block describes the local HEAD ${head} on ${branch}, against ${base} (merge base ${mergeBase}). Pushing more commits makes it stale, and the gate then reports head_mismatch: ${phrase(caller, 'again')} after your last push.`,
   ];
   if (filesChanged.length === 0) notes.push('HEAD changes no file against the merge base.');
-  const dirty = git(cwd, ['status', '--porcelain', '-z']);
-  if (dirty.ok && dirty.stdout !== '') {
-    notes.push('the working tree has changes that are not committed; they are not in this block.');
+  const status = git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all']);
+  if (status.ok) {
+    const { tracked, untracked } = workingTree(status.stdout);
+    const files = untracked === 1 ? '1 untracked file is' : `${untracked} untracked files are`;
+    const them = untracked === 1 ? 'it' : 'them';
+    if (tracked > 0) {
+      const beside =
+        untracked > 0 ? ` ${files} not in it either (git status lists ${them} as ??).` : '';
+      notes.push(
+        `the working tree has changes that are not committed; they are not in this block.${beside}`,
+      );
+    } else if (untracked > 0) {
+      notes.push(
+        `${files} not in this block (git status lists ${them} as ??); this does not affect the block.`,
+      );
+    }
   }
   if (tests === undefined) {
     notes.push(phrase(caller, 'noTests'));

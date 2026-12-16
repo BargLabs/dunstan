@@ -99,14 +99,28 @@ export function validateRecord(value: unknown): SchemaError[] {
 // The DRAFT 0.2.0 record schema, which refers into the 0.1 one. It is compiled at first use and is
 // not among the precompiled validators: the hosted Worker writes 0.1 records only.
 let draftRecord: Validator | undefined;
+let draftBlock: Validator | undefined;
 
-export function validateDraftRecord(value: unknown): SchemaError[] {
-  if (draftRecord === undefined) {
+function draftValidators(): { record: Validator; block: Validator } {
+  if (draftRecord === undefined || draftBlock === undefined) {
     const ajv = createAjv();
     ajv.addSchema(readSchema(DRAFT_RECORD_SCHEMA_FILE));
-    draftRecord = ajv.getSchema(schemaId(DRAFT_RECORD_SCHEMA_FILE)) as Validator;
+    const id = schemaId(DRAFT_RECORD_SCHEMA_FILE);
+    draftRecord = ajv.getSchema(id) as Validator;
+    draftBlock = ajv.getSchema(`${id}#/$defs/handbackBlock`) as Validator;
   }
-  return draftRecord(value) ? [] : toSchemaErrors(draftRecord.errors);
+  return { record: draftRecord, block: draftBlock };
+}
+
+export function validateDraftRecord(value: unknown): SchemaError[] {
+  const validate = draftValidators().record;
+  return validate(value) ? [] : toSchemaErrors(validate.errors);
+}
+
+// A DRAFT block (DRAFT 0.2.0, D.15): `$defs/handbackBlock` of the DRAFT record schema.
+export function validateDraftBlock(value: unknown): SchemaError[] {
+  const validate = draftValidators().block;
+  return validate(value) ? [] : toSchemaErrors(validate.errors);
 }
 
 // The GitLab profile 0.1 record schema (spec/claim-format.md, "GitLab profile 0.1"), which refers

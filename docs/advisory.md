@@ -49,8 +49,11 @@ dunstan check --repo example-org/example-repo --pr 7 --report-pr-body --advisory
 The CLI prints an advisory table after the claims, above the verdict line. The Action adds one
 summary row: how many advisories agree, agree by name only, are possible disagreements or are
 unanswered, plus the extractor version and the precision. Below the claims it lists each possible
-disagreement (at most 20; the record holds every advisory). Neither changes the exit code, the
-check-run conclusion or the title. `dunstan verify` recomputes every advisory's note.
+disagreement (at most 20; the record holds every advisory). Explicit workflow-run citations in the
+report are also inspected when they identify a run in the pull request's repository: the record and output show job totals, skipped job names and whether
+coverage is full, partial, incomplete or unreadable. Any skipped job makes evidence partial. At most
+20 distinct run IDs (lowest numeric IDs first) are read. Neither the prose advisories nor run coverage changes the exit code,
+the check-run conclusion or the title. `dunstan verify` checks the recorded run counts and coverage.
 
 ## How a `differs` note is shown
 

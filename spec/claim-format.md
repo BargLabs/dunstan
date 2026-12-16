@@ -1,6 +1,6 @@
 # The Dunstan claim format
 
-Version 0.1.11. Draft. Licensed under Apache-2.0 (`spec/LICENSE`).
+Version 0.1.14. Draft. Licensed under Apache-2.0 (`spec/LICENSE`).
 
 A coding agent that finishes a task writes a completion report. This specification defines a block
 the agent declares inside that report, the checks a checker runs on each declared field against the
@@ -148,7 +148,8 @@ makes a declared field exact: a misspelt field is an error, not a silently skipp
 sensitive, with no Unicode normalisation.
 
 **`tests[]`.** `command` is the command the agent ran, recorded and not checked. `count` is the number
-of test cases executed. `failures`, if present, is the number that failed or errored. `record` names
+of test cases executed; a run that executed test cases the record skips may count them, and section
+7.5 says when that total passes (since 0.1.14). `failures`, if present, is the number that failed or errored. `record` names
 the machine-readable test record the numbers are compared with. Version 0.1 defines two kinds. The
 first names a record a CI run published:
 
@@ -229,7 +230,7 @@ The record schema defines its shape. Its sections:
 | `references` | a `cites` reference is declared, or a `closes` issue is not among the closing references | per cited issue or commit, and per such `closes` issue: `exists`, for a commit `reachableFromHead`, and for an issue GitHub answers as another issue `resolvedAs` |
 | `closeEvents` | a `closes` target exists and is not among the closing references | per such target, under the identity it resolves to: its `type`, `state` and every ClosedEvent `{at, closer}`; and the pull request's `baseRef`, the repository's `defaultBranch` and the pull request's `commits` |
 | `checkRuns` | `checks` is declared | the check runs at `headCommit`, each `{id, name, status, conclusion}` with its `checkSuiteId` (`check_suite.id`) and `appSlug` (`app.slug`) when the API gives them, and, for a run whose check suite is a workflow run's, that run's `workflowPath`, `workflowRunId` and `runAttempt`, and its `workflowName` when the listing gives one; and any `excludedIds` |
-| `testRecords` | a `junit` test record is declared | per distinct record: the candidate runs and their counts |
+| `testRecords` | a `junit` test record is declared | per distinct record: the candidate runs, each `{runId, runAttempt, executed, skipped, failed}` (`skipped` since 0.1.14) |
 | `deployments` | `deployedAt` is declared | the candidate deployments to that environment (section 7.6), each with its `relation` to the pull request |
 | `sources` | always | one entry per read: `{kind, locator, sha256, etag?, readAt, error?}` |
 
@@ -495,16 +496,40 @@ A field the reader could not read is `unverifiable` (`evidence_field_unpopulated
 **Tests.** For `tests[i]` with a `junit` record, the **candidate runs** are the runs of that workflow
 file whose head SHA is `headCommit`, each at its latest attempt, that have a job named `job` and an
 artifact named `artifact` containing a file at `path`. In that file, a test case is a `testcase`
-element. It is **executed** unless it has a `skipped` child, and **failed** if it is executed and has a
-`failure` or `error` child; each test case counts once. Suite-level count attributes are not used.
+element. It is **executed** unless it has a `skipped` child, **skipped** if it has one, and
+**failed** if it is executed and has a `failure` or `error` child; each test case counts once.
+Suite-level count attributes are not used. The evidence records each candidate run's `executed`,
+`skipped` (since 0.1.14) and `failed` test cases (section 6).
 
-- `count:/tests/<i>/count` compares `count` with the executed test cases.
+- `count:/tests/<i>/count` compares `count` with the executed test cases, and, where they differ,
+  with the executed and skipped test cases together (since 0.1.14).
 - `count:/tests/<i>/failures`, if `failures` is declared, compares it with the failed test cases.
+  Skipped test cases do not enter it.
 
 Each passes if equal and fails with `count_mismatch` if not. With no candidate run, the rows are
 `unverifiable` with `record_not_found`. With several candidate runs (for example one per triggering
 event) that agree on the number, that number is used; if they disagree, `unverifiable` with
-`record_ambiguous`. A checker MUST NOT pick one run. A file that is not well-formed JUnit XML makes
+`record_ambiguous`. A checker MUST NOT pick one run.
+
+**A total that counts skipped test cases** (since 0.1.14). A run that executes a test
+another environment skips (one that needs a local service, say) counts it, and the record does
+not. So `count:/tests/<i>/count` passes in either of two cases, and fails in no other:
+
+1. `count` equals the executed test cases: the row is as above, and its `observed` is that number.
+2. Otherwise, in every candidate run, the executed test cases (on which the runs agree) plus that
+   run's skipped test cases, at least one, equal `count`. The row passes, and its `observed` is
+   `{"executed": <n>, "skipped": <m>}`, so that the row itself shows the arithmetic: a declared
+   1070 against a file of 1067 executed and 3 skipped test cases is `declared 1070 = 1067 executed
+   + 3 skipped in the record`.
+
+If some candidate runs give the sum and others do not (the runs disagree on the skipped number),
+the row is `unverifiable` with `record_ambiguous`: a checker MUST NOT pick the run that makes the
+declaration pass. Any other unequal total fails with `count_mismatch`, and its `observed` is the
+executed count, as before. A run that holds no `skipped` member (a record written before 0.1.14)
+never gives the sum, so such a record is decided as it was. No reason code is added. A gate reads
+these rows as it reads any other (section 8.1); this version changes no gate.
+
+A file that is not well-formed JUnit XML makes
 the artifact read `unreadable`. So does an artifact the run uploaded that has expired (the listing
 marks it `expired`), and an artifact whose archive cannot be downloaded (GitHub answers 410 for an
 expired one): the rows are `unverifiable` with `source_unreadable:artifact`, never
@@ -779,7 +804,9 @@ this is context only, and holds for every workflow the pull request changes.
 
 A DRAFT record can carry more evidence to print as context: a baseline, the test counts at the pull
 request's base commit (D.13), and test paths, the patterns the consumer counts as test files, by
-which the changed files that are tests are listed (D.14).
+which the changed files that are tests are listed (D.14). It can also carry commit trailers, what
+the pull request's commits declare of their session's logs and their authorship (D.16), printed
+after the verdict: a declaration, never evidence.
 
 ## 9. The record
 
@@ -938,6 +965,8 @@ record reads in in-toto, SLSA and other formats' terms, with what does not carry
   forbids reading file contents to find out.
 - Nothing in a record is a probability or a judgment, so nothing in it can be tuned by rewording a
   report.
+- With `--trailers` (DRAFT D.16) the checker reads the pull request's commit message bodies and
+  keeps only the trailer lines D.16 names; it never fetches a URL a trailer gives.
 
 ## 15. Examples
 
@@ -981,7 +1010,7 @@ against the schemas and check each record's block, report and claim and evidence
 | `closing_event_unsettled` | unverifiable | The target is closed, and its complete close-event read holds no ClosedEvent: GitHub sets the state before its timeline shows the event, so who closed it is not yet recorded. |
 | `not_found` | fail | The cited issue, pull request or commit, or the issue a `closes` names, does not exist. |
 | `not_reachable` | fail | The cited commit is not reachable from the head. Not given since 0.1.11 (section 7.4); a record of 0.1.10 or earlier may carry it. |
-| `count_mismatch` | fail | A declared count differs from the record. |
+| `count_mismatch` | fail | A declared count differs from the record. A declared test count is not a mismatch where it equals the executed and skipped test cases together in every candidate run (section 7.5, since 0.1.14). |
 | `all_succeeded_mismatch` | fail | `allSucceeded` differs from the conclusions of the check runs counted, the latest per workflow path and name (section 7.5). |
 | `none_failed_mismatch` | fail | `noneFailed` differs from the conclusions of the check runs counted, read against the closed list `success`, `skipped`, `neutral` (section 7.5). |
 | `checks_incomplete` | unverifiable | A check run has not completed. |
@@ -1000,6 +1029,34 @@ against the schemas and check each record's block, report and claim and evidence
 | `source_unreadable:<kind>` | unverifiable | The source errored. |
 
 ## 17. Changes
+
+- **0.1.14** (2026-11-30). A declared test total that counts the record's skipped test cases
+  passes, and the row names all three counts, by the operator's ruling of 2026-11-21. It ships in
+  the checker release after 0.1.26; the checker version moves at that release.
+
+  **Why.** On each pull request of one consumer repository that runs one suite,
+  `count:/tests/0/count` failed with `count_mismatch`: the agent declared the test cases its own
+  run executed (1068, then 1070), and CI's JUnit file held three fewer executed and three skipped
+  (1065 and 1067), because three tests need a sibling checkout CI does not have. The difference
+  recurs and has a known cause, and the row read the same as an ordinary miscount.
+
+  **The rule.** Section 7.5, "A total that counts skipped test cases": the count row passes where
+  `count` equals the executed test cases, or, in every candidate run, the executed and skipped
+  test cases together; the latter row's `observed` is `{"executed": <n>, "skipped": <m>}`. Runs
+  that disagree on whether the total is that sum are `unverifiable` with `record_ambiguous`. Every
+  other unequal total fails with `count_mismatch` and the executed count observed, as before. The
+  `failures` row is unchanged.
+
+  **The record.** Each `testRecords` run holds `skipped` (section 6), and `record-0.1.schema.json`
+  admits it as an optional member, so a record written before 0.1.14, which has none, still
+  validates, verifies and is decided as it was. The DRAFT 0.2.0 and GitLab profile schemas refer
+  to the 0.1 run shape and change with it. No reason code, request or token permission is added.
+  Example records: each carries spec 0.1.14, and `pass.json` and `fail.json` hold `skipped` 0.
+
+  **What changes.** A count row that failed only because the declared total included test cases
+  the record skipped now passes, and says so. No other row changes. This is report-only: no
+  required check, workflow, Action input or gate changes, and `dunstan template` declares the
+  executed count as before.
 
 - **What a verdict does not show** (2026-11-17, not a 0.1 version). Section 8.2, informative, states
   for each verdict what it shows and what it does not: a `pass` shows that the record agrees with
@@ -1703,7 +1760,7 @@ against the schemas and check each record's block, report and claim and evidence
 > 0.1.4. Sections 1 to 17, `handback-block-0.1.schema.json`, `record-0.1.schema.json` and every 0.1
 > verdict stand as written. A 0.1.4 checker ignores this section. The key words of section 1 are
 > used here to say what 0.2.0 would require if it is adopted. Until then they bind nothing. Open
-> questions are in D.10 and D.11.8. The reference implementations are `src/retrieval/` and
+> questions are in D.10, D.11.8 and D.15. The reference implementations are `src/retrieval/` and
 > `src/advisory/`, and the rationale is in `docs/retrieval.md` and `docs/advisory.md`.
 
 ### D.1 Scope
@@ -1712,11 +1769,12 @@ When a report is prose, a reader (any model or tool, named in the record) turns 
 claims**. Retrieval proposes the record items each claim is about. A deterministic check decides
 each claim from those items. This draft adds an optional `readerClaims` member to the record and an
 evidence section, `items`, for the record items 0.1 evidence does not list. It does not change the
-block, which stays `"dunstan": "0.1"`, or any 0.1 claim row.
+block, which stays `"dunstan": "0.1"`, or any 0.1 claim row. D.15 adds a DRAFT block beside it,
+which a checker reads only when asked to.
 
 ### D.2 The record
 
-A record that carries `readerClaims`, `advisory` (D.11), or the evidence member `baseline` (D.13) or `testPaths` (D.14) has `predicateType`
+A record that carries `readerClaims`, `advisory` (D.11), the evidence member `baseline` (D.13), `testPaths` (D.14), `scanRecords` (D.15) or `trailers` (D.16), or a DRAFT block (D.15), has `predicateType`
 `https://barglabs.ai/dunstan/record/v0.2-draft` and `spec` `"0.2.0-draft"`, and validates against
 `spec/schema/record-0.2-draft.schema.json`. That schema refers to the 0.1 schema for every member the
 two share. A record with none of them is written to 0.1, unchanged.
@@ -1959,7 +2017,10 @@ machine or in another version. An online re-run of a draft record is not defined
 
 Beyond section 14: the reader's claim text, kind, declared value, name, version and probability;
 commit headlines; timeline event types, refs and details; test case names and outcomes from a JUnit
-record; and retrieval scores. It would still hold no file contents and no report text.
+record; and retrieval scores. It would still hold no file contents and no report text. With commit
+trailers (D.16), it would also publish the values of the trailers D.16 keeps, which can include the
+names and email addresses a `Co-Authored-By` or `Assisted-by` trailer gives; still no commit
+message.
 
 ### D.10 Open questions for the operator
 
@@ -2070,6 +2131,12 @@ A checker writes the section only when asked to (`dunstan check --advisory`; the
     { "path": "docs/y.md", "status": "ok", "object": null },
     { "path": "src/z.ts", "status": "ok", "object": "Blob" }
   ],
+  "workflowRuns": [
+    { "runId": 44549129045, "status": "ok", "total": 4, "succeeded": 2,
+      "skipped": 2, "failedOrCancelled": 0, "other": 0, "incomplete": 0,
+      "skippedJobs": ["Test web", "Security checks"], "coverage": "partial" }
+  ],
+  "workflowRunsTruncated": false,
   "advisories": [
     { "clause": "I changed src/a.ts, src/z.ts and docs/y.md.", "kind": "file_changed",
       "value": "src/z.ts", "observed": null, "note": "differs:declared_not_changed" },
@@ -2095,6 +2162,15 @@ A checker writes the section only when asked to (`dunstan check --advisory`; the
   entry is `{path, status: "ok", object}`, where `object` is `"Blob"` (a file), `"Tree"` (a
   directory) or `null` (nothing at that path at the head), or `{path, status: "unreadable"}`. It
   never holds an object's content, size or id.
+- `workflowRuns` holds the job coverage for workflow run IDs explicitly cited as `run <id>`,
+  `workflow run <id>` or a GitHub Actions run URL for the pull request's repository. A run is read at its latest
+  attempt in the pull request's repository. It holds the total jobs, counts by outcome, and the
+  names of skipped jobs. Any skipped job makes coverage `partial`; a still-running or otherwise
+  incomplete listing is `incomplete`; a complete listing with no skipped job is `full`. A failed or
+  cancelled job is shown as such but does not by itself make coverage partial. If jobs cannot be
+  read, the entry is `unreadable`. At most 20 distinct IDs are read; `workflowRunsTruncated` says
+  when additional cited IDs were left unread; the lowest numeric IDs are read first. These are
+  context only, never gate claims or verdict.
 - `precision` is a **figure**, taken from a published measurement of the extractor with this very
   digest: the share of adjudicated advisories that were real claims of the report. Otherwise it is
   `null`, meaning **unmeasured**.
@@ -2301,6 +2377,28 @@ nothing is at that path at the head.
    unchanged.
 
 ### D.12 Changes to this draft
+
+- **2026-12-11.** D.16, commit trailers: with `dunstan check --trailers`, each commit message body
+  of the pull request is read with one fixed GraphQL query (`oid` and `messageBody` only), its
+  trailer block found by git's rules, and only `Agent-Logs-Url`, `Co-Authored-By` and
+  `Assisted-by` kept, at most 20 per commit and 500 characters each, as `evidence.trailers`. They
+  are printed after the verdict as context: a link is never fetched, and no trailer is a claim or
+  evidence for one. The DRAFT schema gains `trailers` and `trailer`; D.2 names the member, D.9 and
+  section 14 say what it publishes, and section 8.3 names it. No claim row, verdict or 0.1 member
+  changes, and a record without it is written as before. Section 7's "the record holds no commit
+  message" stays true: a D.16 record holds trailer values, never a message. Reference
+  implementation: `--trailers` (`dunstan check` only), checker 0.1.26.
+
+- **2026-11-24.** D.15, scanner findings: a DRAFT block (`"dunstan": "0.2-draft"`, read only with
+  `dunstan check --draft-scans`) declares `scans`, each a scanner's finding count and the SARIF
+  file CI published that it is compared with, read as section 7.5 reads a `junit` record. One row
+  per item, `count:/scans/<i>/findings`, after the 0.1 count rows; the rows do not enter the
+  verdict. The operator ruled that every result without an accepted suppression counts, whatever
+  its level, with the counts per level recorded beside the total; that the claim is the head's
+  count only; and that a declared tool no SARIF run in the file names is `unverifiable`, with the
+  new reason `scan_tool_not_in_record`. The DRAFT schema gains the DRAFT block, `scans`, the
+  evidence member `scanRecords`, and the claim reason. No 0.1 block, row, reason, verdict or record
+  changes.
 
 - **2026-11-18.** D.14's local-model proposer, `dunstan-eval propose-test-paths`: loopback only,
   paths only, its proposal printed with the model's digest and never recorded, with the top-level
@@ -2621,7 +2719,8 @@ pull request read gave, or `null` where it gave none. Each `testRecords` entry i
 `{record, head, base}`; `head` and `base` each hold `{status: "ok", runs}`, every run
 `{runId, runAttempt, executed, skipped, failed}` in ascending `runId`, or a read status as in
 section 6. A `base.sha` that is `null` makes `base` `unpopulated` with field `base.sha`. The 0.1
-`testRecords` section is unchanged: it holds no `skipped`, and the 0.1 rows read it as before.
+`testRecords` section is the head's runs; since spec 0.1.14 it holds each run's `skipped` too, and
+the count row reads it (section 7.5). A baseline is context still: no row reads `baseline`.
 `digests.evidence` covers `baseline`.
 
 **What it shows.** A side settles counts when its candidate runs agree, as section 7.5 requires of
@@ -2695,6 +2794,236 @@ sees a directory of tests or fixtures the model missed.
 **Re-running.** Offline verify recomputes the digests over the recorded patterns, as over any
 evidence; the context is worked out again from the record. As in D.8, an online re-run of a draft
 record is not defined.
+
+### D.15 Scanner findings: a declared count checked against the SARIF file CI published
+
+This subsection is DRAFT, as is everything under DRAFT 0.2.0. It adds a block member and claim
+rows, in a DRAFT block and a DRAFT record only. No 0.1 block, row, reason, verdict or record
+changes.
+
+**Why.** Agents write security claims in their reports: "pinned every action", "fixed the zizmor
+findings". A 0.1 block cannot declare them, so a checker cannot check them. Scanners that can
+answer them, zizmor and OSV-Scanner among them, already run in many CI pipelines and write SARIF
+2.1.0, which a workflow can upload as an artifact. A checker reads that file as it reads a JUnit
+record (section 7.5). It never runs a scanner, never reads a repository file, and reports nothing
+about a scanner the block makes no claim about: it checks claims, it is not another scanner.
+
+**When.** Only when the checker is asked to read DRAFT blocks (`dunstan check --draft-scans`), and
+only for a block that is one. Without that, a DRAFT block is read as any other block is: its
+`dunstan` is not `"0.1"`, so it is `block_invalid` (`schema_violation`), as before. A record whose
+block is a DRAFT block is a DRAFT record (D.2). GitHub only in this draft: a GitLab reader would
+read the named job's artifacts archive in the head pipeline, as G.3 reads a `junit` record, and
+this draft leaves it there.
+
+**The block member.** A DRAFT block is a JSON object with `"dunstan": "0.2-draft"`, every member a
+0.1 block may have, each as section 4 defines it, and `scans`, which it MUST have; no other member.
+It validates against `$defs/handbackBlock` of `spec/schema/record-0.2-draft.schema.json`. The 0.1
+block schema is unchanged: a block with `"dunstan": "0.1"` and `scans` is invalid, with or without
+DRAFT blocks read. `"0.2-draft"` is not of the form `major.minor`, so section 5 step 3 does not
+refuse it as `unsupported_version`.
+
+`scans` is `[{tool, findings, record}]`, at least one item, each with exactly these members.
+
+- `tool` is the scanner, a string of 1 to 256 characters, compared exactly, case sensitive, with
+  the `tool.driver.name` of each SARIF run in the file (`zizmor`, `osv-scanner`).
+- `findings` is a non-negative integer: the number of findings the agent says the scanner reports
+  at the head.
+- `record` is `{"kind": "sarif", "workflow", "job", "artifact", "path"}`, each member read as a
+  `junit` record's is (section 4), `path` naming the SARIF file inside the artifact; or
+  `{"kind": "local"}`, exactly that member. A record of any other kind is legal, with any other
+  members.
+
+**What is read.** For each distinct `sarif` record, in order of first appearance, the candidate
+runs at `headCommit`, by section 7.5's rule for a `junit` record with a SARIF file in place of a
+JUnit file: the runs of that workflow file whose head SHA is `headCommit`, each at its latest
+attempt, with a job named `job` whose latest attempt uploaded the one artifact named `artifact`
+holding a file at `path`. The reads, and every outcome of them (an expired artifact, one outside
+the job's latest attempt, two within it, a download that fails), are section 7.5's. Nothing is
+read for a `local` record or a record of another kind.
+
+A file is a SARIF file a checker counts only if it is at most 8,388,608 bytes, valid UTF-8, JSON
+nested no deeper than 64 with no object holding two members of one name, and a JSON object whose
+`version` is `"2.1.0"` and whose `runs` is an array of at most 100 runs. Each run MUST be an object
+whose `tool.driver.name` is a string, whose `tool.driver.version`, if present, is a string, and
+whose `results` is an array; SARIF reads an absent or null `results` as results not computed, which
+is no count. The file holds at most 100,000 results in all, each an object. A result's `level`, if
+present, is one of `error`, `warning`, `note` and `none`; its `ruleId`, if present, is a string;
+its `suppressions`, if present and not null, is an array of objects, each `status`, if present,
+one of `accepted`, `underReview` and `rejected`. Each string a checker records (a driver's name
+and version, a rule id) is 1 to 256 characters with no control character and no lone surrogate,
+and a run has at most 1,000 distinct rule ids. A file that is not so is unparseable: the artifact
+read is `unreadable`, with the read's `error` `parse`, as for a JUnit file that is not
+well-formed.
+
+**Metadata, not source** (section 2). A SARIF result's message, locations, region, snippet,
+fingerprints and property bags, and a rule's descriptions, can quote the repository's files. From
+each run a checker reads only `tool.driver.name` and `tool.driver.version`; from each result only
+`ruleId`, `level` and `suppressions[].status`. It MUST NOT record or digest anything else from the
+file, except the `sources` entry's SHA-256 of the artifact as read, which section 6 requires of
+every read.
+
+**What counts as a finding** (the operator's ruling). Every result that has no suppression whose
+status is `accepted`. A suppression with no `status` is read as `accepted`, as SARIF 2.1.0
+defaults it (the clause is an open question below). An absent, null or empty `suppressions` is no
+suppression. The level does not filter: every level counts, and the counts per level are recorded
+beside the total. A result with no `level` is counted as `warning`, the level as written with
+SARIF's last default; a checker does not read the result's `kind` or its rule's configuration, so
+the per-level counts are context and decide nothing.
+
+**The evidence.** `evidence.scanRecords`: per distinct `sarif` record, in order of first
+appearance, `{record, status: "ok", runs}` or `{record}` with a read status as in section 6. Each
+run is `{runId, runAttempt, tools}`, in ascending `runId`, and `tools` holds one entry per SARIF run
+in the file, in file order: `{name, version, findings, byLevel: {error, warning, note, none},
+ruleIds: [{ruleId, count}]}`, `version` `null` where the driver gives none, and `ruleIds` the
+counted results per rule id, in code-unit order, a result with no `ruleId` counted under `null`,
+first. `digests.evidence` covers `scanRecords`.
+
+**The rows.** One per `scans[i]`, `count:/scans/<i>/findings`, check `count`, after every 0.1
+count row (after `checks.noneFailed`) and before `mergedAt` in the section 7.1 order. Each is
+decided in this order, from the recorded evidence only:
+
+1. A `local` record: `unverifiable`, `local_run_not_in_record`. Any other kind but `sarif`:
+   `unverifiable`, `no_comparable_record_field`.
+2. Section 7.5's rule for a record the pull request produced: if the record's `workflow` is the
+   `path` or `previousPath` of a changed-file entry, `unverifiable`,
+   `record_producer_changed_by_pr`; otherwise, where `files` cannot show the workflow unchanged,
+   the reason the scope rows give.
+3. The record's `scanRecords` entry absent: `unverifiable`,
+   `evidence_field_unpopulated:scanRecords`; not `ok`: `unverifiable` with its read status's reason
+   (`source_unreadable:artifact` for an unparseable file).
+4. No candidate run: `unverifiable`, `record_not_found`.
+5. Each candidate run answers with the sum of `findings` over its `tools` entries whose `name` is
+   `tool`, or with none where no entry is. Runs whose answers differ, one with none among them, are
+   `unverifiable`, `record_ambiguous`: a checker MUST NOT pick one.
+6. The tool (the operator's ruling): where no candidate run's file holds a run of `tool`,
+   `unverifiable`, `scan_tool_not_in_record`. The record does not answer a claim about that tool,
+   and no count is read as zero for it.
+7. The count: `pass` if `findings` equals the answer, which is `observed`; otherwise `fail`,
+   `count_mismatch`.
+
+The claim is the head's count only (the operator's ruling). Whether the change added findings,
+against the base commit, is not compared.
+
+| Reason | Verdict | Meaning |
+| --- | --- | --- |
+| `scan_tool_not_in_record` | unverifiable | No SARIF run in the named file has `tool.driver.name` equal to the declared `tool`. |
+
+Every other reason a scan row gives is a section 16 reason, with its section 16 verdict.
+
+**The verdict.** A scan row is in `claims` and in `digests.claims`, and it does not enter
+`predicate.verdict`: the record's verdict stays the section 8 function of the other rows. A DRAFT
+record with a failing scan row and passing 0.1 rows is `pass`. Whether a 0.2 verdict would include
+scan rows is the operator's to decide (open question 1). Until then a gate that wants to act on a
+scan row reads it from the record, which holds it.
+
+**What it shows.** That the head's SARIF file, as CI published it, holds the declared number of
+unsuppressed findings for the named tool; or that it holds another number, or cannot say. The
+reference checker prints, under each scan row, the tool, the declared count and what the record
+holds, with its levels and up to ten rule ids, or the tools the file does hold, and a line on what
+would settle it. Nothing it prints names a file path or quotes a message from the SARIF file: the
+record holds neither.
+
+**What it does not show.** That the scan was the right one: a scanner's configuration, its rule
+set and what it was run over are the workflow's, and a pull request that changes the workflow
+file is caught (step 2), but one that changes what the workflow runs is not (section 14). A count
+does not show which findings they are, or that a finding the agent fixed is not replaced by
+another; a matching count is not a clean scan unless the declared count is 0. A scanner that did
+not run, an expired artifact, or a scan run only on the agent's machine settles nothing: each is
+`unverifiable`, never a clean scan.
+
+**Re-running.** Offline verify recomputes each scan row and the verdict from `block.value` and the
+recorded `scanRecords`, and the digests over them, as for any row. As in D.8, an online re-run of a
+draft record is not defined.
+
+**What a record would newly publish.** Beyond section 14: the scanners' names and versions, the
+number of unsuppressed findings per SARIF run and per level, and their rule ids, which name a kind
+of finding (`unpinned-uses`) or, for a dependency scanner, an advisory (`GHSA-…`), never a file,
+line or message.
+
+**Open questions for the operator.**
+
+1. **The verdict.** Should a 0.2 verdict include scan rows, as section 8 includes the count rows?
+   This draft leaves them out, so a record's verdict reads as before whatever a DRAFT block
+   declares. Including them would make a false finding count fail a record.
+2. **A suppression with no status.** The rule above reads it as `accepted`, which is the default
+   this draft takes SARIF 2.1.0's suppression object to give its `status` property. The SARIF
+   2.1.0 text could not be read where this draft was written, so the clause and its section number
+   are to be quoted here, from the OASIS standard, before the rule is adopted; if SARIF gives no
+   default, such a result should be counted, or its row made `unverifiable`.
+3. **A result with no level.** It is counted as `warning`, without the result's `kind` or its
+   rule's `defaultConfiguration`. The per-level counts are context; should a checker read the rule
+   configuration to place them exactly, or record such a result under a level of its own?
+
+### D.16 Commit trailers: declared links and authorship, as context
+
+This subsection is DRAFT, as is everything under DRAFT 0.2.0. It adds no claim row and changes no
+verdict.
+
+**Why.** A commit can say which session made it and who helped: GitHub Copilot's coding agent
+writes an `Agent-Logs-Url` trailer, a link to the session's logs, on its commits, and agents and
+people write `Co-Authored-By` and `Assisted-by`. A reviewer reading a record would like to see these
+beside the verdict. They are what the commit declares of itself, never evidence that a claim holds:
+a link to a session's logs says where a log is, not what happened in it.
+
+**Given.** Only when the consumer asks: `dunstan check --trailers`. Without it nothing here is read,
+recorded or printed. GitHub only in this draft, and the CLI only: no Action input, MCP tool option or
+hosted read.
+
+**What is read.** For each commit of the pull request, the same commits the close rows read (section
+7.4) under the same rule, the commit message's body: one fixed GraphQL query asks for each commit's
+`oid` and `messageBody`, the message after its first line, and never for `message` or
+`messageHeadline`. GitHub lists at most 250 commits of a pull request; a list shorter than the
+count GitHub gives is unreadable. The first line is never read: git never takes it for a trailer.
+
+**The trailer block.** Found by git's own rules (`git-interpret-trailers(1)`, DESCRIPTION), read as
+`git interpret-trailers --parse --no-divider` reads a message with no configuration: the last
+paragraph of the body (the body is preceded by the blank line that ends the first line's
+paragraph), ignoring trailing blank lines and lines that start with `#`, when that paragraph is all
+trailers, or holds a Git-generated trailer (`Signed-off-by: `, `(cherry picked from commit `) and
+is at least 25% trailers. A trailer line is a key of ASCII letters, digits and `-`, then any spaces
+or tabs, then `:`; a line that starts with whitespace continues the trailer before it, and a value
+over several lines is unfolded to one, each line break and the whitespace after it becoming one
+space. A `---` line ends nothing: a commit message is not a patch.
+
+**What is kept.** Three keys only, matched without regard to case and recorded under these names:
+`Agent-Logs-Url`, `Co-Authored-By`, `Assisted-by`. Each value as written, unfolded and trimmed; a
+trailer with an empty value is not kept. At most 20 per commit, in message order, each value at most
+500 characters (Unicode code points), with the number of trailers and characters left out. An
+`Agent-Logs-Url` whose value is not an absolute `https` URL, or was cut, is kept with the note
+`not a link`. Nothing else of the message is kept.
+
+**Never.** A checker never fetches, follows or resolves a trailer's value, and never reads the logs
+a link names. No trailer is a claim, a pass, a fail or evidence for any row.
+
+**The evidence.** `evidence.trailers` is `{status: "ok", commits}`: one entry
+`{commit, trailers, leftOut}` per commit with at least one kept trailer, in the order GitHub lists
+the commits, each once; `trailers` are `{key, value, note?}` in message order, and `leftOut` is
+`{trailers, characters}`. A read that fails, answers with an error or in another shape is
+`{status: "unreadable", source: "pull_request_commits", reason: "read_failed"}`, and a list short
+of GitHub's count has `reason` `commits_short_of_total`. Written only with `--trailers` and only
+when a block is found. A record that holds it is a DRAFT record (D.2), and `digests.evidence`
+covers it.
+
+**What it shows.** The reference checker prints, after the verdict and as context (section 8.3),
+one line per distinct value, the head commit's first and then the other commits' from the newest:
+`Agent-Logs-Url, declared by commit <sha12> (a link the commit declares; not fetched; not evidence):
+<url>` (with `not a link` in place of the first clause for a noted value), and
+`declared authorship, commit <sha12>: Co-Authored-By: <value>`, and the same for `Assisted-by`. A
+value several commits carry is printed once, with every commit. It prints what the limits left out,
+that no commit declares any of the three, or that the read is unreadable, with its reason. Control
+characters in a value are printed escaped. Nothing it prints is a claim.
+
+**What it does not show.** That the session the link names made the commit, or that the named
+people helped: anyone who writes a commit message can write a trailer. A trailer is a declaration
+by the commit, beside the record, never part of it.
+
+**Re-running.** Offline verify recomputes the digests over the recorded trailers, as over any
+evidence; the context is worked out again from the record. As in D.8, an online re-run of a draft
+record is not defined.
+
+**What a record would newly publish.** Beyond section 14: the values of the trailers kept, which can
+include the names and email addresses a `Co-Authored-By` or `Assisted-by` trailer gives, and the link
+an `Agent-Logs-Url` gives. Never a commit message.
 
 ## Survey 0.1: the settleability report
 

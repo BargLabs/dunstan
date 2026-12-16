@@ -297,14 +297,73 @@ describe('dunstan template', () => {
     expect(s.err).toMatch(/^dunstan: the block would be invalid: \/tests\/0\/record\/workflow /);
   });
 
+  // #200: git status --porcelain lists untracked files (??) beside tracked changes. The fixture of
+  // this test was an untracked file until the two were told apart; it is now a tracked file edited
+  // and not committed, which keeps the note it always had.
+  const NOTE_UNCOMMITTED =
+    'dunstan: the working tree has changes that are not committed; they are not in this block.';
+
   it('says when the working tree has changes the block does not carry', async () => {
     const dir = repository();
-    write(dir, 'src/uncommitted.ts', 'x\n');
+    const clean = await run(dir);
+    write(dir, 'src/keep.ts', 'export const keep = "uncommitted";\n');
     const r = await run(dir);
     expect(r.code).toBe(0);
+    expect(r.out).toBe(clean.out);
     expect(r.out).not.toContain('uncommitted');
+    expect(r.err).toContain(`${NOTE_UNCOMMITTED}\n`);
+    expect(r.err).not.toContain('untracked');
+  });
+
+  it('says untracked files are not in the block, calmly, when they are the only change (#200)', async () => {
+    const dir = repository();
+    const clean = await run(dir);
+    write(dir, 'notes.txt', 'a local note\n');
+    write(dir, 'build/out.js', 'built\n');
+    const r = await run(dir);
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(clean.out);
+    expect(r.err).not.toContain('changes that are not committed');
     expect(r.err).toContain(
-      'dunstan: the working tree has changes that are not committed; they are not in this block.\n',
+      'dunstan: 2 untracked files are not in this block (git status lists them as ??); this does not affect the block.\n',
+    );
+  });
+
+  it('gives the uncommitted-changes note with the untracked count beside it when both are present (#200)', async () => {
+    const dir = repository();
+    const clean = await run(dir);
+    write(dir, 'src/keep.ts', 'export const keep = "uncommitted";\n');
+    write(dir, 'notes.txt', 'a local note\n');
+    const r = await run(dir);
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(clean.out);
+    expect(r.err).toContain(
+      `${NOTE_UNCOMMITTED} 1 untracked file is not in it either (git status lists it as ??).\n`,
+    );
+  });
+
+  it('counts untracked files whose names hold a space or a newline, and a staged rename as one change (#200)', async () => {
+    const dir = repository();
+    const clean = await run(dir);
+    write(dir, 'with space.txt', 'x\n');
+    write(dir, 'new\nline.txt', 'x\n');
+    write(dir, '?? looks like status.txt', 'x\n');
+    let r = await run(dir);
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(clean.out);
+    expect(r.err).not.toContain('changes that are not committed');
+    expect(r.err).toContain(
+      'dunstan: 3 untracked files are not in this block (git status lists them as ??); this does not affect the block.\n',
+    );
+    // A staged rename is one entry followed by its old path as a field of its own under -z; the old
+    // path here begins with "?? ", so a reader that took each field for an entry would count it.
+    git(dir, 'add', '?? looks like status.txt');
+    git(dir, 'commit', '-q', '-m', 'track it');
+    git(dir, 'mv', '?? looks like status.txt', 'renamed.txt');
+    r = await run(dir);
+    expect(r.code).toBe(0);
+    expect(r.err).toContain(
+      `${NOTE_UNCOMMITTED} 2 untracked files are not in it either (git status lists them as ??).\n`,
     );
   });
 
@@ -352,6 +411,16 @@ describe('dunstan template fails loud and prints no block', () => {
       [],
       `HEAD is detached at ${head}: check out the branch the pull request is from`,
     );
+  });
+
+  it('allows explicit templating of a detached historical commit', async () => {
+    const dir = repository();
+    git(dir, 'checkout', '-q', '--detach');
+    const head = git(dir, 'rev-parse', 'HEAD');
+    const r = await run(dir, '--allow-detached');
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`"headCommit": "${head}"`);
+    expect(r.err).toContain(` on detached HEAD ${head}, against origin/main`);
   });
 
   it('when --base does not resolve', async () => {

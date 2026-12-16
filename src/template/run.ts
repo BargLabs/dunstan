@@ -88,6 +88,8 @@ export interface TemplateRequest {
   cwd: string;
   // The ref the pull request merges into. Absent: the remote's default branch.
   base?: string | undefined;
+  // CLI opt-in for templating a historical commit checked out at detached HEAD.
+  allowDetached?: boolean | undefined;
   tests?: TemplateTests | undefined;
   // Who reads the notes and errors: the command line's name flags, the MCP tool's name its inputs
   // (src/template/wording.ts). Required, so every caller says which it is.
@@ -187,7 +189,13 @@ export async function runTemplate(
   context: TemplateContext,
 ): Promise<TemplateRun> {
   const tests = await testsSource(request, context);
-  const t = templateBlock({ cwd: request.cwd, base: request.base, tests, caller: request.caller });
+  const t = templateBlock({
+    cwd: request.cwd,
+    base: request.base,
+    allowDetached: request.allowDetached,
+    tests,
+    caller: request.caller,
+  });
   return {
     fence: renderBlock(t.block),
     notes: t.notes,

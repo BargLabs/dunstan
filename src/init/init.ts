@@ -101,6 +101,7 @@ const PR_TEMPLATE_PLACES = [
 ];
 
 const DUNSTAN_TEXT = /dunstan-handback|dunstan template/;
+const IMPORTS_AGENTS_MD = /^\s*@(?:\.\/)?AGENTS\.md(?:\s|$)/m;
 
 function readText(dir: string, path: string): string | undefined {
   try {
@@ -361,8 +362,33 @@ function jobSteps(job: WorkflowJob, version: string): string[] {
 }
 
 // The test paths init proposes: each found runner's defaults (TEST_PATHS), once each, in runner order.
+// Brace-extension globs with the same prefix (such as Jest's and Vitest's `*.{test,spec}.{...}`)
+// are merged into one pattern so mixed monorepos do not get overlapping duplicates.
+const BRACE_EXT = /^(.*\.\{)([^{}]+)\}$/;
+
 export function proposedTestPaths(ids: readonly Recipe['id'][]): string[] {
-  return [...new Set(ids.flatMap((id) => TEST_PATHS[id]))];
+  const out: string[] = [];
+  const byPrefix = new Map<string, { index: number; exts: string[] }>();
+  for (const pattern of ids.flatMap((id) => TEST_PATHS[id])) {
+    const m = BRACE_EXT.exec(pattern);
+    if (m !== null) {
+      const prefix = m[1] as string;
+      const exts = (m[2] as string).split(',');
+      const existing = byPrefix.get(prefix);
+      if (existing !== undefined) {
+        for (const ext of exts) {
+          if (!existing.exts.includes(ext)) existing.exts.push(ext);
+        }
+        out[existing.index] = `${prefix}${existing.exts.join(',')}}`;
+        continue;
+      }
+      byPrefix.set(prefix, { index: out.length, exts: [...exts] });
+      out.push(pattern);
+      continue;
+    }
+    if (!out.includes(pattern)) out.push(pattern);
+  }
+  return out;
 }
 
 // Printed, never written: the patterns are the consumer's to accept (spec D.14).
@@ -540,6 +566,8 @@ export function planInit(
       if (path === 'AGENTS.md') files.push({ path, action: 'create', content: `${section}\n` });
     } else if (DUNSTAN_TEXT.test(text)) {
       files.push({ path, action: 'skip', reason: 'it already mentions dunstan' });
+    } else if (path === 'CLAUDE.md' && IMPORTS_AGENTS_MD.test(text)) {
+      files.push({ path, action: 'skip', reason: 'it imports AGENTS.md' });
     } else {
       files.push({ path, action: 'append', content: `${section}\n` });
     }
@@ -585,6 +613,15 @@ export function planInit(
       'record, every tests claim is unverifiable; the recipes are in docs/ci-test-records.md.',
     ]);
   }
+  const run = new Set(jobs.flatMap((j) => j.packages?.map((p) => p.recipe.id) ?? [j.recipe.id]));
+  const unrunRunners = runners.filter((r) => !run.has(r.recipe.id));
+  if (jobs.some((j) => !j.uploadsRecord) || unrunRunners.length > 0) {
+    separated(ci, [
+      'Optional step 2 (test counts): the gate checks headCommit, filesChanged, checks, and',
+      'references immediately without editing any existing workflow. Add JUnit upload below when',
+      'you want checked test counts.',
+    ]);
+  }
   const baseCovered = jobs.some((j) => baseRecordNote(j, options.defaultBranch)?.runs === true);
   for (const job of jobs)
     separated(
@@ -593,8 +630,7 @@ export function planInit(
         ? gitlabCiSteps(job, version)
         : ciSteps(job, version, options.defaultBranch, baseCovered),
     );
-  const run = new Set(jobs.flatMap((j) => j.packages?.map((p) => p.recipe.id) ?? [j.recipe.id]));
-  for (const runner of runners.filter((r) => !run.has(r.recipe.id))) {
+  for (const runner of unrunRunners) {
     separated(ci, gitlab ? gitlabRecipe(runner, version) : recipeWithoutJob(runner, version));
   }
   if (jobs.some((j) => !j.uploadsRecord)) {
@@ -628,7 +664,9 @@ export function planInit(
     : [
         'Then require the check `dunstan`, with GitHub Actions as its source, on the branches agents',
         'merge into (Settings, Branches, or a ruleset). Until a pull request carries a block, the check',
-        'concludes failure with unverifiable: block_missing.',
+        'concludes failure with unverifiable: block_missing. To roll out gradually without failing',
+        'pull requests that have no block yet (such as human pull requests), set',
+        '`unverifiable-conclusion: neutral` on the Action step; contradicted claims still fail.',
       ];
   if (pin.unresolved !== undefined) {
     const what = gitlab ? 'The include pins the component' : 'The workflow pins the Action';

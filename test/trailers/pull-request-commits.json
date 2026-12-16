@@ -1,0 +1,51 @@
+{
+  "description": "Two pages of GitHub's answer to the commit trailers query (DRAFT 0.2.0, spec D.16), in the shape GitHub's GraphQL API answers it: three commits, oldest first, as a pull request's commits connection lists them. Written by hand, not recorded from a live call. The head commit's body ends in a Copilot-style trailer block; the first commit's body has a Signed-off-by trailer only; the second's body is empty.",
+  "pages": [
+    {
+      "data": {
+        "repository": {
+          "pullRequest": {
+            "commits": {
+              "totalCount": 3,
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "1111111111111111111111111111111111111111",
+                    "messageBody": "Reads the nested block first.\n\nSigned-off-by: example-user <1+example-user@users.noreply.github.com>"
+                  }
+                },
+                {
+                  "commit": {
+                    "oid": "2222222222222222222222222222222222222222",
+                    "messageBody": ""
+                  }
+                }
+              ],
+              "pageInfo": { "hasNextPage": true, "endCursor": "Mg" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "data": {
+        "repository": {
+          "pullRequest": {
+            "commits": {
+              "totalCount": 3,
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "a11ce5e0c0ffee00d00dfeed0000111122223333",
+                    "messageBody": "The parser reads a nested block before its parent.\n\nAgent-Logs-Url: https://github.com/example-org/example-repo/agent-sessions/0f1e2d3c-4b5a-6978-8091-a2b3c4d5e6f7\nCo-authored-by: example-user <1+example-user@users.noreply.github.com>\nCo-authored-by: Copilot <2+Copilot@users.noreply.github.com>"
+                  }
+                }
+              ],
+              "pageInfo": { "hasNextPage": false, "endCursor": "Mw" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

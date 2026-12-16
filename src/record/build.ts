@@ -8,7 +8,8 @@ import {
   type PathAnswer,
 } from '../advisory/advise.js';
 import type { ProposedClaim } from '../advisory/extract.js';
-import { runChecks } from '../check/index.js';
+import type { WorkflowRunCoverage } from '../advisory/workflow-runs.js';
+import { runChecks, verdictClaims } from '../check/index.js';
 import type { Block, Claim, Evidence, Verdict } from '../check/types.js';
 import {
   type ReaderClaim,
@@ -17,6 +18,7 @@ import {
 } from '../retrieval/reader-claims.js';
 import {
   BLOCK_SUBJECT_NAME,
+  DRAFT_BLOCK_VERSION,
   DRAFT_PREDICATE_TYPE,
   DRAFT_SPEC_VERSION,
   GITLAB_PREDICATE_TYPE,
@@ -142,6 +144,11 @@ export function recordBlock(extract: ExtractResult): RecordBlock {
   }
 }
 
+// Whether the record's block is a found DRAFT block (DRAFT 0.2.0, D.15).
+export function isDraftBlock(block: RecordBlock): boolean {
+  return block.status === 'found' && block.value.dunstan === DRAFT_BLOCK_VERSION;
+}
+
 // A checker that is not given a found block produces no rows (spec section 7.1).
 export function claimsFor(block: RecordBlock, evidence: Evidence, repository: string): Claim[] {
   return block.status === 'found' ? runChecks(block.value, evidence, repository) : [];
@@ -182,6 +189,8 @@ export interface BuildInput {
   // with no answer here is recorded unreadable. Never evidence: it is recorded in the advisory
   // section, so `digests.evidence` and `digests.claims` are the same with or without it.
   pathsAtHead?: readonly PathAnswer[];
+  workflowRuns?: readonly WorkflowRunCoverage[];
+  workflowRunsTruncated?: boolean;
   // GitLab profile 0.1: given, the record is of a GitLab merge request and is written to the
   // profile; absent, it is a GitHub record exactly as before.
   forge?: Forge;
@@ -207,7 +216,14 @@ export function buildRecord(input: BuildInput): DunstanRecord {
   const advisory =
     input.advisory === undefined
       ? undefined
-      : advisorySection(input.advisory, evidence, repository, input.pathsAtHead ?? []);
+      : advisorySection(
+          input.advisory,
+          evidence,
+          repository,
+          input.pathsAtHead ?? [],
+          input.workflowRuns ?? [],
+          input.workflowRunsTruncated ?? false,
+        );
   const record: DunstanRecord = {
     _type: STATEMENT_TYPE,
     subject: statementSubjects(block, subject),
@@ -220,7 +236,7 @@ export function buildRecord(input: BuildInput): DunstanRecord {
       subject,
       evidence,
       claims,
-      verdict: overallVerdict(block.status as BlockStatus, claims),
+      verdict: overallVerdict(block.status as BlockStatus, verdictClaims(claims)),
       digests: {
         claims: claimsDigest(claims as unknown as JsonValue),
         evidence: evidenceDigest(evidence as unknown as JsonValue),
@@ -229,29 +245,26 @@ export function buildRecord(input: BuildInput): DunstanRecord {
       assurance: input.assurance ?? { status: 'unsigned', issuer: 'self-generated' },
     },
   };
+  // A DRAFT block (D.15) and the scan records it names are DRAFT 0.2.0.
+  const scans = isDraftBlock(block) || evidence.scanRecords !== undefined;
+  // A baseline (D.13), test paths (D.14) and commit trailers (D.16) are DRAFT 0.2.0 evidence.
+  const draftEvidence =
+    evidence.baseline !== undefined ||
+    evidence.testPaths !== undefined ||
+    evidence.trailers !== undefined;
   if (input.forge !== undefined) {
-    // The GitLab profile carries no reader claims, advisories or baseline in this draft.
-    if (
-      readerClaims !== undefined ||
-      advisory !== undefined ||
-      evidence.baseline !== undefined ||
-      evidence.testPaths !== undefined
-    ) {
+    // The GitLab profile carries no reader claims, advisories, baseline or scans in this draft.
+    if (readerClaims !== undefined || advisory !== undefined || draftEvidence || scans) {
       throw new Error(
-        'a GitLab record carries no reader claims, advisories, baseline or test paths in this draft',
+        'a GitLab record carries no reader claims, advisories, baseline, test paths, trailers or scans in this draft',
       );
     }
     record.predicateType = GITLAB_PREDICATE_TYPE;
     record.predicate.spec = GITLAB_SPEC_VERSION;
   }
-  // A baseline (D.13) and test paths (D.14) are DRAFT 0.2.0 evidence, so a record that holds
-  // either is a DRAFT record.
-  if (
-    readerClaims !== undefined ||
-    advisory !== undefined ||
-    evidence.baseline !== undefined ||
-    evidence.testPaths !== undefined
-  ) {
+  // A record that holds DRAFT evidence is a DRAFT record; so is one whose block is a DRAFT block
+  // (D.15).
+  if (readerClaims !== undefined || advisory !== undefined || draftEvidence || scans) {
     record.predicateType = DRAFT_PREDICATE_TYPE;
     record.predicate.spec = DRAFT_SPEC_VERSION;
   }

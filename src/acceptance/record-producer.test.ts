@@ -21,6 +21,7 @@ import {
 import type { Block, Claim, JunitRecord } from '../check/types.js';
 import { main } from '../cli/main.js';
 import { remedyFor } from '../remedy/remedies.js';
+import { validateRecord } from '../spec/schema.js';
 
 const WORKFLOW = '.github/workflows/ci.yml';
 const JOB = 'Test';
@@ -288,5 +289,75 @@ describe('4. a changed-file list that cannot show the workflow unchanged', () =>
       ['count:/tests/0/count', 'unverifiable', 'source_unreadable:pull_request_files'],
       ['count:/tests/0/failures', 'unverifiable', 'source_unreadable:pull_request_files'],
     ]);
+  });
+});
+
+// Spec 0.1.14, section 7.5: the record holds each candidate run's skipped test cases
+// beside its executed and failed ones, so a total that counts them is settled from the record alone.
+describe('5. a record with skipped test cases', () => {
+  // 142 executed, 3 skipped, 0 failed: the run's file holds 145 test cases.
+  const SKIPPING = junitXml([...Array<'pass'>(142).fill('pass'), ...Array<'skip'>(3).fill('skip')]);
+  const skipping = (tests: Block['tests']): Scenario => {
+    const s = scenario(SOURCE, tests);
+    s.zips = { [ARTIFACT_ID]: makeZip({ 'junit.xml': SKIPPING }) };
+    return s;
+  };
+
+  it('records skipped beside executed and failed, and the record validates against record-0.1', async () => {
+    const r = await check(skipping(ciTests(145, 0)));
+    expect(r.record.predicate.evidence.testRecords).toEqual([
+      {
+        record: RECORD,
+        status: 'ok',
+        runs: [{ runId: RUN_ID, runAttempt: 1, executed: 142, skipped: 3, failed: 0 }],
+      },
+    ]);
+    expect(validateRecord(r.record)).toEqual([]);
+  });
+
+  it('passes the declared total of executed and skipped, and names all three counts', async () => {
+    const r = await check(skipping(ciTests(145, 0)));
+    expect(r.tests).toEqual([
+      ['count:/tests/0/count', 'pass', undefined],
+      ['count:/tests/0/failures', 'pass', undefined],
+    ]);
+    expect(r.claims.find((c) => c.id === 'count:/tests/0/count')?.observed).toEqual({
+      executed: 142,
+      skipped: 3,
+    });
+    expect(r.record.predicate.verdict).toBe('pass');
+    expect(r.out).toContain('declared 145 = 142 executed + 3 skipped in the record');
+  });
+
+  it('passes the executed count, and fails any other total with count_mismatch', async () => {
+    expect((await check(skipping(ciTests(142, 0)))).tests[0]).toEqual([
+      'count:/tests/0/count',
+      'pass',
+      undefined,
+    ]);
+    for (const count of [146, 144, 143]) {
+      expect((await check(skipping(ciTests(count, 0)))).tests[0]).toEqual([
+        'count:/tests/0/count',
+        'fail',
+        'count_mismatch',
+      ]);
+    }
+  });
+
+  it('writes a record that verifies offline', async () => {
+    const r = await check(skipping(ciTests(145, 0)));
+    let out = '';
+    const code = await main(['verify', r.file], {
+      out: (t) => {
+        out += t;
+      },
+      err: () => {},
+      env: {},
+      artifact: import.meta.url,
+      fetch: fakeGitHub(scenario(SOURCE, undefined)).fetch,
+      readStdin: () => new Uint8Array(),
+    });
+    expect(out).toMatch(/^verified: /);
+    expect(code).toBe(0);
   });
 });

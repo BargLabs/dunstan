@@ -186,6 +186,14 @@ export function renderSurveySummary(record: SurveyRecord): string {
         ...p.noRecord.map((n) => [`No record: \`${n.reason}\``, n.count, remedy(n.reason)]),
       ],
     ),
+  );
+  if (p.selected > 0 && p.blockFound === 0 && !parameters.advisory) {
+    lines.push(
+      '',
+      `No selected pull request carries a \`dunstan-handback\` block yet. Run \`dunstan survey --repo ${parameters.repository} --advisory --out <survey.json>\` to read prose claims on repositories without blocks.`,
+    );
+  }
+  lines.push(
     '',
     `The listing was read for ${plural(listing.pages.length, 'page', 'pages')} and no further because ${listing.end === 'page_bound' ? `it reached the bound of ${listing.pageBound} pages` : END_TEXT[listing.end]}.`,
   );

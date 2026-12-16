@@ -34,10 +34,29 @@
         "spec": { "const": "0.2.0-draft" },
         "checker": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/checker" },
         "report": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/report" },
-        "block": { "$ref": "record-0.1.schema.json#/$defs/block" },
+        "block": {
+          "anyOf": [
+            { "$ref": "record-0.1.schema.json#/$defs/block" },
+            {
+              "description": "D.15: a found DRAFT block.",
+              "type": "object",
+              "required": ["status", "sha256", "value"],
+              "additionalProperties": false,
+              "properties": {
+                "status": { "const": "found" },
+                "sha256": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+                "value": { "$ref": "#/$defs/handbackBlock" }
+              }
+            }
+          ]
+        },
         "subject": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/subject" },
         "evidence": { "$ref": "#/$defs/evidence" },
-        "claims": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/claims" },
+        "claims": {
+          "description": "The 0.1 claim rows, and a DRAFT block's scan rows (D.15), which the verdict leaves out.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/claim" }
+        },
         "verdict": { "$ref": "record-0.1.schema.json#/$defs/verdict" },
         "readerClaims": {
           "description": "Typed claims a reader extracted from a prose report, each with the candidate record items retrieval proposed and the check's verdict. They do not enter the record's verdict in this draft.",
@@ -94,6 +113,12 @@
         "items": { "$ref": "#/$defs/items" },
         "baseline": { "$ref": "#/$defs/baseline" },
         "testPaths": { "$ref": "#/$defs/testPaths" },
+        "trailers": { "$ref": "#/$defs/trailers" },
+        "scanRecords": {
+          "description": "D.15: per distinct sarif record a DRAFT block's scans name, in order of first appearance, its candidate runs at the head, or why they could not be read.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/scanRecordEvidence" }
+        },
         "sources": {
           "type": "array",
           "items": {
@@ -282,6 +307,251 @@
         }
       }
     },
+    "trailers": {
+      "description": "D.16: the trailers the pull request's commit message bodies declare, three keys only, read only when the consumer asks. Context only: no claim row reads them, and no trailer's value is fetched.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "commits"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "commits": {
+              "description": "Each commit with at least one kept trailer, in the order GitHub lists the pull request's commits, each once.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["commit", "trailers", "leftOut"],
+                "additionalProperties": false,
+                "properties": {
+                  "commit": { "$ref": "record-0.1.schema.json#/$defs/commitSha" },
+                  "trailers": {
+                    "description": "The kept trailers, in message order.",
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": { "$ref": "#/$defs/trailer" }
+                  },
+                  "leftOut": {
+                    "description": "Trailers of the three keys past the 20th, and characters cut from values over 500.",
+                    "type": "object",
+                    "required": ["trailers", "characters"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "trailers": { "type": "integer", "minimum": 0 },
+                      "characters": { "type": "integer", "minimum": 0 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "source", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "unreadable" },
+            "source": { "const": "pull_request_commits" },
+            "reason": { "enum": ["read_failed", "commits_short_of_total"] }
+          }
+        }
+      ]
+    },
+    "trailer": {
+      "description": "D.16: one kept trailer: its key, by the name D.16 gives it, and its value as written, unfolded and trimmed, at most 500 characters. note marks an Agent-Logs-Url that is not an absolute https URL, or was cut.",
+      "type": "object",
+      "required": ["key", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "enum": ["Agent-Logs-Url", "Co-Authored-By", "Assisted-by"] },
+        "value": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "note": { "const": "not a link" }
+      },
+      "if": { "required": ["note"] },
+      "then": { "properties": { "key": { "const": "Agent-Logs-Url" } } }
+    },
+    "handbackBlock": {
+      "description": "D.15: a DRAFT block. Every 0.1 member as the 0.1 block schema has it, and scans. A checker reads it only when asked to; a 0.1 block with scans stays invalid.",
+      "type": "object",
+      "required": ["dunstan", "headCommit", "filesChanged", "scans"],
+      "additionalProperties": false,
+      "properties": {
+        "dunstan": { "const": "0.2-draft" },
+        "headCommit": { "$ref": "handback-block-0.1.schema.json#/properties/headCommit" },
+        "filesChanged": { "$ref": "handback-block-0.1.schema.json#/properties/filesChanged" },
+        "tests": { "$ref": "handback-block-0.1.schema.json#/properties/tests" },
+        "checks": { "$ref": "handback-block-0.1.schema.json#/properties/checks" },
+        "references": { "$ref": "handback-block-0.1.schema.json#/properties/references" },
+        "mergedAt": { "$ref": "handback-block-0.1.schema.json#/properties/mergedAt" },
+        "deployedAt": { "$ref": "handback-block-0.1.schema.json#/properties/deployedAt" },
+        "scans": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/scanClaim" }
+        }
+      }
+    },
+    "scanClaim": {
+      "description": "D.15: the number of findings the agent says a scanner reports at the head, and the record it is compared with.",
+      "type": "object",
+      "required": ["tool", "findings", "record"],
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "description": "The scanner, as its SARIF run names it in tool.driver.name, compared exactly.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "findings": { "$ref": "handback-block-0.1.schema.json#/$defs/count" },
+        "record": { "$ref": "#/$defs/scanRecord" }
+      }
+    },
+    "scanRecord": {
+      "description": "D.15: a sarif record, read as a junit record is; a local record; or any other kind, whose claim is unverifiable with no_comparable_record_field.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1, "maxLength": 100 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "sarif" } } },
+          "then": { "$ref": "#/$defs/sarifRecord" }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "local" } } },
+          "then": { "$ref": "handback-block-0.1.schema.json#/$defs/localRecord" }
+        }
+      ]
+    },
+    "sarifRecord": {
+      "type": "object",
+      "required": ["kind", "workflow", "job", "artifact", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "sarif" },
+        "workflow": {
+          "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord/properties/workflow"
+        },
+        "job": { "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord/properties/job" },
+        "artifact": {
+          "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord/properties/artifact"
+        },
+        "path": {
+          "description": "The SARIF file's path inside the artifact.",
+          "$ref": "handback-block-0.1.schema.json#/$defs/repoPath"
+        }
+      }
+    },
+    "scanRecordEvidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["record", "status", "runs"],
+          "additionalProperties": false,
+          "properties": {
+            "record": { "$ref": "#/$defs/sarifRecord" },
+            "status": { "const": "ok" },
+            "runs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["runId", "runAttempt", "tools"],
+                "additionalProperties": false,
+                "properties": {
+                  "runId": { "type": "integer", "minimum": 1 },
+                  "runAttempt": { "type": "integer", "minimum": 1 },
+                  "tools": {
+                    "description": "One entry per SARIF run in the file, in file order.",
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": { "$ref": "#/$defs/scanTool" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["record"],
+          "properties": {
+            "record": { "$ref": "#/$defs/sarifRecord" }
+          },
+          "allOf": [{ "$ref": "record-0.1.schema.json#/$defs/unread" }]
+        }
+      ]
+    },
+    "scanTool": {
+      "description": "D.15: one SARIF run: tool.driver.name and tool.driver.version, and its results that have no accepted suppression, in total, per level and per ruleId. Nothing else in the file is recorded.",
+      "type": "object",
+      "required": ["name", "version", "findings", "byLevel", "ruleIds"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/sarifString" },
+        "version": { "oneOf": [{ "$ref": "#/$defs/sarifString" }, { "type": "null" }] },
+        "findings": { "type": "integer", "minimum": 0, "maximum": 100000 },
+        "byLevel": {
+          "type": "object",
+          "required": ["error", "warning", "note", "none"],
+          "additionalProperties": false,
+          "properties": {
+            "error": { "type": "integer", "minimum": 0 },
+            "warning": { "type": "integer", "minimum": 0 },
+            "note": { "type": "integer", "minimum": 0 },
+            "none": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "ruleIds": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "required": ["ruleId", "count"],
+            "additionalProperties": false,
+            "properties": {
+              "ruleId": { "oneOf": [{ "$ref": "#/$defs/sarifString" }, { "type": "null" }] },
+              "count": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "sarifString": {
+      "description": "D.15: a string read from a SARIF file: 1 to 256 characters, no control character.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "claim": {
+      "description": "A 0.1 claim row, whose reason may also be a DRAFT reason (D.15).",
+      "type": "object",
+      "required": ["id", "check", "field", "declared", "observed", "verdict"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "record-0.1.schema.json#/$defs/claim/properties/id" },
+        "check": { "$ref": "record-0.1.schema.json#/$defs/claim/properties/check" },
+        "field": { "$ref": "record-0.1.schema.json#/$defs/claim/properties/field" },
+        "declared": true,
+        "observed": true,
+        "verdict": { "$ref": "record-0.1.schema.json#/$defs/verdict" },
+        "reason": { "$ref": "#/$defs/claimReason" }
+      },
+      "if": { "properties": { "verdict": { "const": "pass" } } },
+      "then": { "not": { "required": ["reason"] } },
+      "else": { "required": ["reason"] }
+    },
+    "claimReason": {
+      "description": "The 0.1 claim reasons, and the DRAFT reason scan_tool_not_in_record (D.15).",
+      "anyOf": [
+        { "$ref": "record-0.1.schema.json#/$defs/claimReason" },
+        { "const": "scan_tool_not_in_record" }
+      ]
+    },
     "countedRuns": {
       "description": "D.13: one side of a baseline entry: the candidate runs with their counts, or why they could not be read.",
       "oneOf": [
@@ -446,8 +716,56 @@
           "type": "array",
           "items": { "$ref": "#/$defs/pathAnswer" }
         },
+        "workflowRuns": {
+          "description": "Job coverage for workflow runs explicitly cited in the report. Context only; it never affects claims or verdict.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/workflowRunCoverage" }
+        },
+        "workflowRunsTruncated": { "type": "boolean" },
         "advisories": { "type": "array", "items": { "$ref": "#/$defs/advisoryItem" } }
       }
+    },
+    "workflowRunCoverage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "runId",
+            "status",
+            "total",
+            "succeeded",
+            "skipped",
+            "failedOrCancelled",
+            "other",
+            "incomplete",
+            "skippedJobs",
+            "coverage"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "runId": { "type": "integer", "minimum": 1 },
+            "status": { "const": "ok" },
+            "total": { "type": "integer", "minimum": 0 },
+            "succeeded": { "type": "integer", "minimum": 0 },
+            "skipped": { "type": "integer", "minimum": 0 },
+            "failedOrCancelled": { "type": "integer", "minimum": 0 },
+            "other": { "type": "integer", "minimum": 0 },
+            "incomplete": { "type": "integer", "minimum": 0 },
+            "skippedJobs": { "type": "array", "items": { "type": "string" } },
+            "coverage": { "enum": ["full", "partial", "incomplete"] }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["runId", "status", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "runId": { "type": "integer", "minimum": 1 },
+            "status": { "const": "unreadable" },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
     },
     "pathAnswer": {
       "type": "object",

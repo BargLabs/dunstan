@@ -5,6 +5,8 @@
 // (docs/advisory.md, "How a differs note is shown"). The fixed line states the measured figures when the record carries them
 // (docs/advisory.md, "Measured figures").
 
+import { compareCodeUnits } from '../check/rows.js';
+import type { Block, Claim, Evidence, JunitRecord, SarifRecord } from '../check/types.js';
 import { countOf, type DiffersAccuracy, type Precision } from './precision.js';
 
 export const POSSIBLE_DISAGREEMENT = 'possible disagreement, unverified';
@@ -60,4 +62,110 @@ export function noteText(note: string): string {
 
 export function isPossibleDisagreement(note: string): boolean {
   return note.startsWith('differs:');
+}
+
+// ---------------------------------------------------------------- 7.5 JUnit count rows
+
+const TEST_COUNT_FIELD = /^\/tests\/([0-9]+)\/count$/;
+
+// The line a person reads under a settled `count:/tests/<i>/count` row of a `junit` record (spec
+// 0.1.14, section 7.5): the declared total, and the executed and skipped test cases the record
+// holds. A total that passed as their sum says so as arithmetic. Undefined for any other row, for
+// an unsettled one, and for a record whose runs skipped no test case or hold no skipped count (one
+// written before 0.1.14): there the row's own two numbers are all there is, and what such a record
+// prints is unchanged. The row, its reason and its remedy are as before.
+export function testCountLine(
+  claim: Claim,
+  block: Block | null,
+  evidence: Evidence,
+): string | undefined {
+  const index = TEST_COUNT_FIELD.exec(claim.field)?.[1];
+  const test = index === undefined ? undefined : block?.tests?.[Number(index)];
+  if (test === undefined || test.record.kind !== 'junit' || claim.verdict === 'unverifiable') {
+    return undefined;
+  }
+  const observed = claim.observed;
+  if (typeof observed === 'object' && observed !== null) {
+    const { executed, skipped } = observed as { executed: number; skipped: number };
+    return `declared ${test.count} = ${executed} executed + ${skipped} skipped in the record`;
+  }
+  const record = test.record as JunitRecord;
+  const entry = evidence.testRecords?.find(
+    (r) =>
+      r.record.workflow === record.workflow &&
+      r.record.job === record.job &&
+      r.record.artifact === record.artifact &&
+      r.record.path === record.path,
+  );
+  const runs = entry?.status === 'ok' ? entry.runs : [];
+  // A settled row's runs agree on the executed count; the skipped count is named only where they
+  // agree on it too.
+  const skipped = new Set(runs.map((r) => r.skipped));
+  const only = [...skipped][0];
+  if (runs.length === 0 || skipped.size !== 1 || only === undefined || only === 0) {
+    return undefined;
+  }
+  return `declared ${test.count}; the record holds ${String(observed)} executed and ${only} skipped test cases`;
+}
+
+// ---------------------------------------------------------------- DRAFT D.15 scan rows
+
+const SCAN_FIELD = /^\/scans\/([0-9]+)\/findings$/;
+const SHOWN_RULES = 10;
+
+// The line a person reads under a scan row (DRAFT 0.2.0, D.15), worked out from the record: the
+// tool, the declared count, and what the record holds, with its levels and rule ids. It names
+// nothing else from the SARIF file, which the record does not hold: no path, no message. Undefined
+// for a row that is not a scan row.
+export function scanLine(
+  claim: Claim,
+  block: Block | null,
+  evidence: Evidence,
+): string | undefined {
+  const index = SCAN_FIELD.exec(claim.field)?.[1];
+  const scan = index === undefined ? undefined : block?.scans?.[Number(index)];
+  if (scan === undefined) return undefined;
+  const head = `${scan.tool}: declared ${scan.findings} findings`;
+  const record = scan.record as SarifRecord;
+  const entry = evidence.scanRecords?.find(
+    (r) =>
+      r.record.workflow === record.workflow &&
+      r.record.job === record.job &&
+      r.record.artifact === record.artifact &&
+      r.record.path === record.path,
+  );
+  const runs = entry?.status === 'ok' ? entry.runs : [];
+  if (claim.reason === 'scan_tool_not_in_record') {
+    const names = [...new Set(runs.flatMap((r) => r.tools.map((t) => t.name)))].sort(
+      compareCodeUnits,
+    );
+    const others = names.length === 0 ? 'and no other run' : `only ${names.join(', ')}`;
+    return `${head}; the file holds no run of ${scan.tool}, ${others}`;
+  }
+  if (claim.verdict === 'unverifiable' || runs[0] === undefined) {
+    return `${head}; the record holds no count (${claim.reason ?? 'unverifiable'})`;
+  }
+  // Settled rows only: the candidate runs agree, so the first run's tools stand for all of them.
+  const tools = runs[0].tools.filter((t) => t.name === scan.tool);
+  const levels = { error: 0, warning: 0, note: 0, none: 0 };
+  const rules = new Map<string, number>();
+  for (const t of tools) {
+    for (const level of Object.keys(levels) as (keyof typeof levels)[]) {
+      levels[level] += t.byLevel[level];
+    }
+    for (const r of t.ruleIds) {
+      const id = r.ruleId ?? '(no rule id)';
+      rules.set(id, (rules.get(id) ?? 0) + r.count);
+    }
+  }
+  const byLevel = Object.entries(levels)
+    .filter(([, n]) => n > 0)
+    .map(([level, n]) => `${n} ${level}`);
+  const named = [...rules.entries()].sort(([a], [b]) => compareCodeUnits(a, b));
+  const shown = named.slice(0, SHOWN_RULES).map(([id, n]) => `${id} (${n})`);
+  if (named.length > SHOWN_RULES) shown.push(`and ${named.length - SHOWN_RULES} more`);
+  return [
+    `${head}; the record holds ${String(claim.observed)}${byLevel.length > 0 ? ` (${byLevel.join(', ')})` : ''}`,
+    ...(shown.length > 0 ? [`rules: ${shown.join(', ')}`] : []),
+  ].join('; ');
 }

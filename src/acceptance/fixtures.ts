@@ -4,7 +4,7 @@
 
 import { readdirSync, readFileSync } from 'node:fs';
 import type { Evidence } from '../check/types.js';
-import { buildRecord, type DunstanRecord, recordBlock } from '../record/build.js';
+import { buildRecord, type DunstanRecord, type RecordBlock, recordBlock } from '../record/build.js';
 import { CHECKER_NAME, CHECKER_VERSION } from '../record/checker.js';
 import { extractHandbackBlock } from '../spec/extract.js';
 import { canonicalize, sha256Hex } from '../spec/jcs.js';
@@ -60,12 +60,14 @@ const FIXTURE_CHECKER = {
   digest: { sha256: '0'.repeat(64) },
 };
 
-export function runCase(c: FixtureCase): DunstanRecord {
+// `block`, when given, is the block as another reading of the report found it (record-bytes.test.ts
+// reads it with the DRAFT block reading on); absent, the report is read as `dunstan check` reads it.
+export function runCase(c: FixtureCase, block?: RecordBlock): DunstanRecord {
   const locator = `fixtures/${c.set}/${c.name}/report.md`;
   return buildRecord({
     checker: FIXTURE_CHECKER,
     report: { sha256: sha256Hex(c.report), source: { kind: 'file', locator } },
-    block: recordBlock(extractHandbackBlock(c.report.toString('utf8'))),
+    block: block ?? recordBlock(extractHandbackBlock(c.report.toString('utf8'))),
     repository: FIXTURE_REPOSITORY,
     evidence: c.evidence,
     rerun: { offline: `dunstan verify ${c.name}.json`, online: `dunstan rerun ${c.name}.json` },

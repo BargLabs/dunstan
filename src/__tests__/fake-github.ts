@@ -37,6 +37,11 @@ export interface Scenario {
   prCommits?: string[];
   prCommitsTotal?: number;
   prCommitsStatus?: number;
+  // DRAFT 0.2.0 (D.16), the commit trailers query: the answers GitHub gives, page by page, the
+  // first for no cursor and each next one for the cursor the one before it ends with; or an HTTP
+  // status for every page. With neither, the query answers 404.
+  commitMessagePages?: unknown[];
+  commitMessagesStatus?: number;
   repositories?: Record<string, number>;
   commits?: Record<string, number>;
   // `${base}...${head}` -> behind_by, or an HTTP status when it is >= 400.
@@ -173,6 +178,23 @@ export function fakeGitHub(scenario: Scenario): FakeGitHub {
                 timelineItems: pageOf(answer.events ?? []),
               };
         return json(200, { data: { repository: { issueOrPullRequest: item } } });
+      }
+      if (body.query?.includes('messageBody') === true) {
+        const pages = scenario.commitMessagePages;
+        if (scenario.commitMessagesStatus !== undefined || pages === undefined) {
+          return json(scenario.commitMessagesStatus ?? 404, { message: 'error' });
+        }
+        const endCursor = (p: unknown) =>
+          (
+            p as {
+              data?: { repository?: { pullRequest?: { commits?: { pageInfo?: unknown } } } };
+            }
+          ).data?.repository?.pullRequest?.commits?.pageInfo as { endCursor?: unknown } | undefined;
+        const at =
+          v.after === null || v.after === undefined
+            ? 0
+            : pages.findIndex((_, i) => i > 0 && endCursor(pages[i - 1])?.endCursor === v.after);
+        return at < 0 ? json(404, { message: 'no such cursor' }) : json(200, pages[at]);
       }
       if (body.query?.includes('baseRefName') === true) {
         if (scenario.prCommitsStatus !== undefined) {
