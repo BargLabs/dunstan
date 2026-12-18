@@ -56,6 +56,9 @@ export interface Env {
   RECORD_SIGNING_KEY: string;
   // The principal records are signed as; docs/security/record-signers lists its key.
   RECORD_SIGNER: string;
+  // The agent-account list for selection signal A: a JSON list of GitHub logins (selection.ts). A
+  // plain variable the operator may set; unset, signal A is not read.
+  AGENT_ACCOUNTS?: string;
 }
 
 export interface ScheduledContext {

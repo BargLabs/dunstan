@@ -13,6 +13,7 @@ import { authenticate, type Deps, handleCheck, recordFileName, rerunOf } from '.
 import type { Env, ScheduledContext } from './env.js';
 import { installationExists } from './github-app.js';
 import { errorResponse, HttpError, json } from './http.js';
+import { effectivePlan } from './meter.js';
 import { getRecord, keyCoversRepository, type SweepReport, sweep } from './store.js';
 import { GuardedTransport, platformFetch } from './transport.js';
 import { handleWebhook } from './webhook.js';
@@ -29,7 +30,9 @@ async function handleRecord(request: Request, env: Env, deps: Deps, id: string):
   };
   const subject = record.predicate.subject;
   // A key bound to one repository reads that repository's records only; another's is not held for it.
-  if (!keyCoversRepository(grant.repository, subject.repository)) throw notHeld();
+  // On a paid plan the key works for every repository in the installation (check.ts).
+  const paid = effectivePlan(grant.plan, grant.trialEndsAt, deps.now()) === 'paid';
+  if (!paid && !keyCoversRepository(grant.repository, subject.repository)) throw notHeld();
   return json({
     id,
     record: found.stored.record,

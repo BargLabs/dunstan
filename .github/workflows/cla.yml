@@ -28,7 +28,7 @@ jobs:
           path-to-document: 'https://github.com/BargLabs/dunstan/blob/main/CLA.md'
           path-to-signatures: 'signatures/v1.json'
           branch: 'cla-signatures'
-          allowlist: 'houman44,dependabot[bot]'
+          allowlist: 'houman44,dependabot[bot],barg-labs-agent[bot]'
           custom-notsigned-prcomment: |
             Thank you for this contribution.
 

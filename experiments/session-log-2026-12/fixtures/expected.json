@@ -1,0 +1,289 @@
+{
+  "cursor-write.json": {
+    "sessionId": "session-write",
+    "parentSessionId": null,
+    "adapter": "cursor",
+    "claims": [
+      {
+        "kind": "provider",
+        "sessionId": "session-write",
+        "eventId": null,
+        "value": { "harness": "cursor", "agent": "example-agent", "models": ["example-model"] }
+      },
+      {
+        "kind": "file_written",
+        "sessionId": "session-write",
+        "eventId": "e2",
+        "value": "src/a.ts",
+        "mapped": true,
+        "completed": true,
+        "hashGiven": true
+      },
+      {
+        "kind": "commit_produced",
+        "sessionId": "session-write",
+        "eventId": null,
+        "value": "0123456789abcdef0123456789abcdef01234567",
+        "note": "sha1"
+      },
+      {
+        "kind": "commit_produced",
+        "sessionId": "session-write",
+        "eventId": null,
+        "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "note": "sha256"
+      }
+    ],
+    "counts": {
+      "events": { "postToolUse": 1, "preToolUse": 1, "sessionEnd": 1 },
+      "toolEvents": { "write": 2 },
+      "claims": { "commit_produced": 2, "file_written": 1, "provider": 1 },
+      "unclassifiedCommands": 0,
+      "unmappedPaths": 0,
+      "notCompletedWrites": 0
+    }
+  },
+  "cursor-not-completed.json": {
+    "sessionId": "session-not-completed",
+    "parentSessionId": null,
+    "adapter": "cursor",
+    "claims": [
+      {
+        "kind": "provider",
+        "sessionId": "session-not-completed",
+        "eventId": null,
+        "value": { "harness": "cursor", "agent": null, "models": [] }
+      },
+      {
+        "kind": "file_written",
+        "sessionId": "session-not-completed",
+        "eventId": "e1",
+        "value": "src/b.ts",
+        "mapped": true,
+        "completed": false,
+        "hashGiven": false,
+        "note": "not_completed"
+      }
+    ],
+    "counts": {
+      "events": { "preToolUse": 1, "sessionEnd": 1 },
+      "toolEvents": { "write": 1 },
+      "claims": { "file_written": 1, "provider": 1 },
+      "unclassifiedCommands": 0,
+      "unmappedPaths": 0,
+      "notCompletedWrites": 1
+    }
+  },
+  "cursor-commands.json": {
+    "sessionId": "session-commands",
+    "parentSessionId": null,
+    "adapter": "cursor",
+    "claims": [
+      {
+        "kind": "provider",
+        "sessionId": "session-commands",
+        "eventId": null,
+        "value": { "harness": "cursor", "agent": null, "models": [] }
+      },
+      {
+        "kind": "command_run",
+        "sessionId": "session-commands",
+        "eventId": "e1",
+        "value": "npm test",
+        "class": "test",
+        "completed": true,
+        "exitStatus": 0
+      },
+      {
+        "kind": "command_run",
+        "sessionId": "session-commands",
+        "eventId": "e3",
+        "value": "pnpm test",
+        "class": "test",
+        "completed": true
+      },
+      {
+        "kind": "command_run",
+        "sessionId": "session-commands",
+        "eventId": "e5",
+        "value": "pytest -q",
+        "class": "test",
+        "completed": false
+      },
+      {
+        "kind": "command_run",
+        "sessionId": "session-commands",
+        "eventId": "e6",
+        "value": "go test ./...",
+        "class": "test",
+        "completed": true
+      },
+      {
+        "kind": "command_run",
+        "sessionId": "session-commands",
+        "eventId": "e8",
+        "value": "echo tests pass",
+        "class": "unclassified",
+        "completed": true,
+        "exitStatus": 0
+      }
+    ],
+    "counts": {
+      "events": { "postToolUse": 4, "preToolUse": 6 },
+      "toolEvents": { "shell": 10 },
+      "claims": { "command_run": 5, "provider": 1 },
+      "unclassifiedCommands": 1,
+      "unmappedPaths": 0,
+      "notCompletedWrites": 0
+    }
+  },
+  "cursor-prose.json": {
+    "sessionId": "session-prose",
+    "parentSessionId": null,
+    "adapter": "cursor",
+    "claims": [
+      {
+        "kind": "provider",
+        "sessionId": "session-prose",
+        "eventId": null,
+        "value": { "harness": "cursor", "agent": null, "models": [] }
+      }
+    ],
+    "counts": {
+      "events": { "afterAgentResponse": 1, "beforeSubmitPrompt": 1 },
+      "toolEvents": {},
+      "claims": { "provider": 1 },
+      "unclassifiedCommands": 0,
+      "unmappedPaths": 0,
+      "notCompletedWrites": 0
+    }
+  },
+  "cursor-unmapped.json": {
+    "sessionId": "session-unmapped",
+    "parentSessionId": null,
+    "adapter": "cursor",
+    "claims": [
+      {
+        "kind": "provider",
+        "sessionId": "session-unmapped",
+        "eventId": null,
+        "value": { "harness": "cursor", "agent": null, "models": [] }
+      },
+      {
+        "kind": "file_written",
+        "sessionId": "session-unmapped",
+        "eventId": "e1",
+        "value": null,
+        "mapped": false,
+        "completed": true,
+        "hashGiven": false,
+        "note": "unmapped"
+      },
+      {
+        "kind": "file_written",
+        "sessionId": "session-unmapped",
+        "eventId": "e2",
+        "value": null,
+        "mapped": false,
+        "completed": true,
+        "hashGiven": false,
+        "note": "unmapped"
+      }
+    ],
+    "counts": {
+      "events": { "postToolUse": 2 },
+      "toolEvents": { "write": 2 },
+      "claims": { "file_written": 2, "provider": 1 },
+      "unclassifiedCommands": 0,
+      "unmappedPaths": 2,
+      "notCompletedWrites": 0
+    }
+  },
+  "unknown-harness.json": {
+    "sessionId": "session-unknown",
+    "parentSessionId": null,
+    "adapter": null,
+    "claims": [],
+    "counts": {
+      "events": { "postToolUse": 1, "preToolUse": 2, "sessionEnd": 1 },
+      "toolEvents": { "unsupported_harness": 3 },
+      "claims": {},
+      "unclassifiedCommands": 0,
+      "unmappedPaths": 0,
+      "notCompletedWrites": 0
+    }
+  },
+  "cursor-two-files.json --pr-files pr-files.json": {
+    "sessionId": "session-two-files",
+    "parentSessionId": null,
+    "adapter": "cursor",
+    "claims": [
+      {
+        "kind": "provider",
+        "sessionId": "session-two-files",
+        "eventId": null,
+        "value": { "harness": "cursor", "agent": null, "models": [] }
+      },
+      {
+        "kind": "file_written",
+        "sessionId": "session-two-files",
+        "eventId": "e1",
+        "value": "src/a.ts",
+        "mapped": true,
+        "completed": true,
+        "hashGiven": false
+      },
+      {
+        "kind": "file_written",
+        "sessionId": "session-two-files",
+        "eventId": "e2",
+        "value": "docs/c.md",
+        "mapped": true,
+        "completed": true,
+        "hashGiven": false
+      }
+    ],
+    "counts": {
+      "events": { "postToolUse": 2 },
+      "toolEvents": { "write": 2 },
+      "claims": { "file_written": 2, "provider": 1 },
+      "unclassifiedCommands": 0,
+      "unmappedPaths": 0,
+      "notCompletedWrites": 0
+    },
+    "comparison": {
+      "writtenNotInPullRequest": ["docs/c.md"],
+      "inPullRequestNotWritten": ["src/b.ts"]
+    }
+  },
+  "claude-code-transcript.jsonl": {
+    "sessionId": "session-cc",
+    "parentSessionId": null,
+    "adapter": "claude-code",
+    "claims": [
+      {
+        "kind": "provider",
+        "sessionId": "session-cc",
+        "eventId": null,
+        "value": { "harness": "claude-code", "agent": null, "models": ["example-model"] }
+      },
+      {
+        "kind": "file_written",
+        "sessionId": "session-cc",
+        "eventId": "u3:0",
+        "value": "src/a.ts",
+        "mapped": true,
+        "completed": true,
+        "hashGiven": false
+      }
+    ],
+    "counts": {
+      "events": { "postToolUse": 1, "preToolUse": 1 },
+      "toolEvents": { "write": 2 },
+      "claims": { "file_written": 1, "provider": 1 },
+      "unclassifiedCommands": 0,
+      "unmappedPaths": 0,
+      "notCompletedWrites": 0
+    }
+  }
+}

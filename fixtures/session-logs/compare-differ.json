@@ -1,0 +1,63 @@
+{
+  "sessionId": "d1ffd1ff-0000-4111-8222-333344445555",
+  "affectedEntities": [{ "gitCommit": "b0b0b0b0c0ffee00d00dfeed0000111122223333" }],
+  "provider": {
+    "harness": { "name": "cursor" },
+    "agent": { "name": "example-agent" },
+    "models": [{ "name": "example-model" }]
+  },
+  "timeline": [
+    {
+      "eventId": "d1",
+      "event": "beforeSubmitPrompt",
+      "ts": "2026-12-18T09:00:00Z",
+      "prompt": "Change src/a.ts and src/c.ts and run the tests"
+    },
+    {
+      "eventId": "d2",
+      "event": "postToolUse",
+      "ts": "2026-12-18T09:00:01Z",
+      "tool_name": "Write",
+      "tool_use_id": "w1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/a.ts" }
+    },
+    {
+      "eventId": "d3",
+      "event": "postToolUse",
+      "ts": "2026-12-18T09:00:02Z",
+      "tool_name": "Edit",
+      "tool_use_id": "w2",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/b.ts" }
+    },
+    {
+      "eventId": "d4",
+      "event": "postToolUse",
+      "ts": "2026-12-18T09:00:03Z",
+      "tool_name": "Write",
+      "tool_use_id": "w3",
+      "tool_input": { "file_path": "/home/dev/example-repo/docs/scratch.md" }
+    },
+    {
+      "eventId": "d5",
+      "event": "preToolUse",
+      "ts": "2026-12-18T09:00:04Z",
+      "tool_name": "Shell",
+      "tool_use_id": "s1",
+      "tool_input": { "command": "pnpm build" }
+    },
+    {
+      "eventId": "d6",
+      "event": "postToolUse",
+      "ts": "2026-12-18T09:00:05Z",
+      "tool_name": "Shell",
+      "tool_use_id": "s1",
+      "exit_code": 0
+    },
+    {
+      "eventId": "d7",
+      "event": "afterAgentResponse",
+      "ts": "2026-12-18T09:00:06Z",
+      "text": "Changed src/a.ts and src/c.ts; all tests pass."
+    }
+  ]
+}

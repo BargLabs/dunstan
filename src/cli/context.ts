@@ -16,10 +16,15 @@
 //
 // With commit trailers (DRAFT 0.2.0, D.16), what the commits declare: a session log's link and
 // who they say helped. Printed after the verdict, by trailerContextLines.
+//
+// With session logs (DRAFT 0.2.0, D.17), how many observed claims each session has and how many the
+// pull request holds. Printed after the verdict, by sessionLogContextLines. And where the block and
+// the logs differ (D.17.8), printed after those lines, by sourceComparisonContextLines.
 
 import { isTestPath } from '../check/test-paths.js';
 import type { CountedRuns, FileEntry, JunitRecord } from '../check/types.js';
 import type { DunstanRecord } from '../record/build.js';
+import { sourceComparisonLines } from '../sessionlog/compare.js';
 
 export const WORKFLOW_DIR = '.github/workflows/';
 
@@ -181,6 +186,44 @@ export function trailerContextLines(record: DunstanRecord): string[] {
     }
     return `declared authorship, ${by}: ${e.key}: ${printable(e.value)}`;
   });
+}
+
+// With session logs (DRAFT 0.2.0, D.17): one line per session, in the order given, printed after the
+// verdict. "In the pull request" is an observed claim that passed; the others are unverifiable, by
+// reason, in code-unit order of reason. Never part of the title, the conclusion or the exit status.
+export function sessionLogContextLines(record: DunstanRecord): string[] {
+  const logs = record.predicate.evidence.sessionLogs;
+  if (logs === undefined) return [];
+  const observed = record.predicate.observedClaims ?? [];
+  return logs.map((log, i) => {
+    const prefix = `/sessionLogs/${i}/`;
+    const mine = observed.filter((c) => c.id.slice(c.id.indexOf(':') + 1).startsWith(prefix));
+    const passed = mine.filter((c) => c.verdict === 'pass').length;
+    const reasons = new Map<string, number>();
+    for (const c of mine) {
+      if (c.verdict !== 'pass') reasons.set(c.reason ?? '', (reasons.get(c.reason ?? '') ?? 0) + 1);
+    }
+    const unverifiable = mine.length - passed;
+    const byReason = [...reasons.keys()]
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      .map((r) => `${r}: ${reasons.get(r)}`)
+      .join(', ');
+    const harness =
+      log.provider.harness === null ? 'no harness named' : printable(log.provider.harness);
+    return (
+      `session ${printable(log.sessionId.slice(0, 8))} (${harness}): ${mine.length} observed claims; ` +
+      `${passed} in the pull request, ${unverifiable} unverifiable` +
+      (unverifiable === 0 ? '' : ` (${byReason})`)
+    );
+  });
+}
+
+// With a block compared with session logs (DRAFT 0.2.0, D.17.8): one line per entry, at most 20, then
+// how many more, printed after the session lines. Never part of the title, the conclusion or the
+// exit status.
+export function sourceComparisonContextLines(record: DunstanRecord): string[] {
+  const entries = record.predicate.sourceComparison;
+  return entries === undefined ? [] : sourceComparisonLines(entries, printable);
 }
 
 const sideText = (s: Side) =>

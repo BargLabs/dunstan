@@ -21,9 +21,44 @@ There is no self-serve sign-up yet. Install the App on the account that owns the
 "Dunstan hosted key", naming that account. Barg Labs issues one key per installation; it is shown to
 you once and stored only as its SHA-256. The base URL comes with the key.
 
-A trial key, under the free first offer, works for one repository and stops working 30 days after it
-is issued. Records already stored with it follow your installation's retention, as below; they are
-not deleted when the key expires.
+A key Barg Labs issues by hand with an expiry stops working at that expiry. Records already stored
+with it follow your installation's retention, as below; they are not deleted when the key expires.
+
+## Plans
+
+Each installation has a plan. A trial key works for one repository with no monthly limit for 30
+days; at the end of the trial the same key carries on, on Free, without expiring.
+
+| Plan | Repositories | Changes a month |
+| --- | --- | --- |
+| Trial, 30 days | one | no limit |
+| Free | one | 20 |
+| Pro, Team, Regulated | every repository in the installation | as your order or subscription says; the check is not stopped |
+
+An installation set up before plans, with a key Barg Labs issued, keeps working as it did until its
+plan is changed: none of the selection or limits below apply to it.
+
+**Which pull requests get a record.** The service decides from what the pull request itself shows,
+whatever your workflow sends. A pull request is checked when at least one of these holds: (A) its
+author is on the service's agent-account list (when one is configured; until then A is not read);
+(B) its description has a line a coding tool writes, such as
+`Generated with [Claude Code]` or `Co-authored-by: Claude`; (C) its description has a
+`dunstan-handback` block; (D) it carries the label `darz:check` (also `darz-check`, `ai-generated`
+or `agent-pr`). HTML comments in the description are ignored, so a pull request template's prompts
+do not count. A label `do not check` (or `darz:do-not-check`) set before the merge overrides all
+four: no record is made and nothing is counted. A record made before the label was added still
+counts if the pull request merges. Commit messages are not read yet.
+
+**What counts.** One change is one merged pull request with at least one record that checked a
+claim, counted once in the UTC month of its merge, however many records it has. A record that
+checked no claim (no block) is free.
+
+**The Free limit.** A pull request takes one of the month's 20 slots from its first claim check. It
+holds that slot until its merge is read, across months and even while closed (it can be reopened);
+once merged it counts in the month of its merge. A pull request that already holds a slot can be
+checked again without taking another. When the slots are full the service reads the held pull
+requests' merge state from GitHub before refusing, so one that merged in an earlier month frees its
+slot.
 
 ## What is read
 
@@ -109,6 +144,8 @@ installation token for the named repository only, with the same read permissions
 | The signed record and its signature | R2, in the EU jurisdiction | Your installation's retention: 90 days by default, down to 0 |
 | Your installation: its id, the account login, its retention | D1 | Until you uninstall the App |
 | Your API keys, as SHA-256 hashes, each with its expiry and the repository it is for, if any | D1 | Until it expires, is revoked, or you uninstall the App |
+| Your installation's plan and trial end | D1 | Until you uninstall the App |
+| The usage ledger: for each pull request the service made a record for, its repository and number, the first and last record ids and how many records, whether any checked a claim, which selection signals were read and which matched, and its merge time once read | D1 | Until you uninstall the App, whatever your retention, since usage and the Free limit are counted from it |
 | Request logs: one line for a request that failed inside the Worker (the error's type and where in the code it was thrown, never its message), and one line of counts for each daily sweep | Cloudflare (Workers Logs) | 7 days |
 
 A record carries the block (your claims), the repository and pull request numbers, the changed-file
@@ -156,10 +193,11 @@ file) and `block` (the handback block as JSON; it is checked as the report
 ```` ```dunstan-handback\n<the block's JCS bytes>\n```\n ````). `reportSource` is your own name for
 where the report came from; it becomes the record's `report.source.locator`, with kind `api`.
 
-The answer, `200`:
+The answer, `200`, for a pull request that was checked:
 
 ```json
 {
+  "status": "checked",
   "verdict": "pass",
   "claimsTable": "...the claims table dunstan check prints...",
   "record": "{\"_type\":\"https://in-toto.io/Statement/v1\",...}",
@@ -178,19 +216,61 @@ The answer, `200`:
 `record` is the signed record's exact bytes (its JCS form, spec section 11), as a string; save it
 byte for byte. `id` and `expiresAt` are `null` when your retention is 0.
 
+For a pull request the service does not check (see [Plans](#plans)), the answer is also `200`, with
+no verdict and no record, and nothing is counted:
+
+```json
+{
+  "status": "skipped",
+  "reason": "no_selection_signal",
+  "signals": [],
+  "signalsRead": ["tool_signature_body", "handback_block", "customer_label"]
+}
+```
+
+`reason` is `excluded` (the `do not check` label) or `no_selection_signal`. `signalsRead` lists the
+signals read and `signals` those that matched. A workflow that makes this call a required check
+should treat `skipped` as its own outcome, neither a pass nor a failure, and branch on `status`
+before it reads `verdict`.
+
 Errors are HTTP errors, `{"error": {"code", "message"}}`, and never carry a verdict or a record:
 `400` a malformed request, `401` no valid key (`unauthorized`) or a key that has expired
-(`key_expired`), `403` the installation cannot be used, or the key is for another repository
-(`key_not_for_repository`; owner and name are compared without regard to case), `404` a
-repository or pull request the installation cannot read, `409` a pull request that moved while it
-was checked and again when checked once more (`pull_request_moved`, spec section 6), `413` a body
-over 1 MiB, `502` GitHub did not answer, `500` anything else.
+(`key_expired`), `402` the Free limit is reached (`allowance_exhausted`, below) or a key that names
+no repository on Free or the trial (`repository_required_on_free`), `403` the installation cannot
+be used, or the key is for another repository (`key_not_for_repository`; owner and name are
+compared without regard to case; on a paid plan a key works for every repository in the
+installation), `404` a repository or pull request the installation cannot read, `409` a pull
+request that moved while it was checked and again when checked once more (`pull_request_moved`,
+spec section 6) or another check holding this pull request or the last free slot
+(`check_in_progress`; try again shortly), `413` a body over 1 MiB, `502` GitHub did not answer,
+`503` GitHub did not answer a read the plan needs (`selection_unavailable`,
+`meter_reconciliation_unavailable`) or the check outlasted its slot (`check_lease_lost`); try again,
+`500` anything else.
+
+At the Free limit the check is not run and the answer says so; it is never a pass:
+
+```json
+{
+  "error": {
+    "code": "allowance_exhausted",
+    "message": "hosted check not run: allowance exhausted",
+    "plan": "free",
+    "limit": 20,
+    "used": 19,
+    "held": 1,
+    "billingMonth": "2026-12"
+  }
+}
+```
+
+`used` is the pull requests merged this month and `held` those checked with no merge yet. If the
+hosted check is a required check, merges wait until a slot is free or the plan changes.
 
 ### `GET /v0.1/records/:id`
 
 A stored record, within retention, for the installation the key belongs to:
 `{id, record, signature, rerun, expiresAt}`. A key for one repository reads that repository's
-records only; any other answers `404`. An expired key gets `401` `key_expired` here too.
+records only, unless the installation is on a paid plan; any other answers `404`. An expired key gets `401` `key_expired` here too.
 
 ### `GET /v0.1/health`
 

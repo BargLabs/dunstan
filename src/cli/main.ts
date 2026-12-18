@@ -28,12 +28,14 @@ usage:
                 [--out <record.json>] [--sign-key <path> --signer <principal>]
                 [--exclude-check-run <id>]... [--advisory] [--base-tests]
                 [--test-paths <pattern>]... [--draft-scans] [--trailers]
+                [--session-log <file>]... [--session-log-root <abs path>]
   dunstan check --gitlab-project <namespace/project> --mr <iid> [--gitlab-host <host>]
                 (--report-file <path|-> | --report-mr-description)
                 [--out <record.json>] [--sign-key <path> --signer <principal>]
                 [--exclude-gitlab-job <id>]...
   dunstan verify <record.json> [--sig <file> --allowed-signers <file>]
   dunstan rerun <record.json> [--out <record.json>] [--exclude-check-run <id>]...
+                [--session-log <file>]... [--session-log-root <abs path>]
   dunstan template [--base <ref>]
                    [--tests-ci --tests-command <cmd> --tests-workflow <path> --tests-job <name>
                     [--tests-artifact <name>] [--tests-artifact-path <path>] [--repo <owner/name>]
@@ -67,13 +69,23 @@ check     reads the pull request, the named report and the evidence its block ne
           --trailers also reads the pull request's commit message bodies and keeps their
           Agent-Logs-Url, Co-Authored-By and Assisted-by trailers, printed after the verdict as
           context (DRAFT 0.2.0, spec D.16). A link is never fetched; no trailer is evidence.
+          --session-log also reads a coding agent's session log (its timeline of tool events),
+          once per file, and records what its tools wrote, ran and committed as observed claims,
+          each checked against the record, with one line per session printed after the verdict
+          as context (DRAFT 0.2.0, spec D.17). They never change the verdict. Paths in a log are
+          on the agent's machine: --session-log-root names the repository's root there; without
+          it no path is mapped. No prompt, response, command line, absolute path or hash is kept.
+          A found block is compared with the logs, and where they differ is printed after the
+          session lines as context (spec D.17.8): never a claim row or a verdict.
           GitLab (profile 0.1): --gitlab-project and --mr check a merge request on
           gitlab.com, or on --gitlab-host; --report-mr-description reads its description.
           GITLAB_TOKEN is optional. Checks are the head pipeline's jobs and bridges, less each
           --exclude-gitlab-job (the checker's own job, CI_JOB_ID).
 verify   offline: recomputes claims, verdict and digests from the record and compares them.
 rerun     online: re-reads the sources for the recorded subject and block; writes a new record.
-          A GitLab record is re-read from the host it names.
+          A GitLab record is re-read from the host it names. A record with session logs (DRAFT
+          0.2.0, spec D.17) is re-run with the same log files, in the same order, which its
+          rerun.online names; a log whose bytes differ from the record's is refused.
 template  local git: prints a dunstan-handback block for HEAD, its files against the merge base
           with --base (default: the remote's default branch). Tests: --tests-ci reads the counts
           at HEAD from the CI record check reads (artifact dunstan-junit, file junit.xml unless

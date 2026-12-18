@@ -11,7 +11,7 @@ import { handle, internalErrorLine, sweepLine } from '../src/app.js';
 import type { Database } from '../src/env.js';
 import { checkRequest, type Emulated, emulators, fakeNetwork, PR, REPO, ROOT } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.27', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.28', digest: { sha256: 'a'.repeat(64) } };
 
 let emulated: Emulated;
 beforeAll(async () => {

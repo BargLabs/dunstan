@@ -1,0 +1,51 @@
+{
+  "version": "session-log-rules-0.0.1",
+  "toolEvents": { "pre": "preToolUse", "post": "postToolUse" },
+  "adapters": {
+    "cursor": {
+      "writeTools": ["Write", "Edit"],
+      "shellTools": ["Shell", "Bash", "run_terminal_cmd"],
+      "pathFields": ["file_path", "path"]
+    },
+    "claude-code": {
+      "writeTools": ["Write", "Edit", "MultiEdit", "NotebookEdit"],
+      "shellTools": ["Bash"],
+      "pathFields": ["file_path", "path", "notebook_path"]
+    }
+  },
+  "exitStatusFields": ["exit_code", "exitCode"],
+  "commandClasses": [
+    {
+      "class": "test",
+      "patterns": [
+        "^(npm|pnpm|yarn|bun) (run )?test( |$)",
+        "^pnpm turbo run test( |$)",
+        "^(npx |pnpm exec |pnpm |yarn )?(vitest|jest|mocha)( |$)",
+        "^(python3? -m )?pytest( |$)",
+        "^go test( |$)",
+        "^cargo (test|nextest)( |$)"
+      ]
+    },
+    {
+      "class": "build",
+      "patterns": [
+        "^(npm|pnpm|yarn|bun) (run )?build( |$)",
+        "^pnpm turbo run build( |$)",
+        "^(npx |pnpm exec )?tsc( |$)",
+        "^go build( |$)",
+        "^cargo build( |$)"
+      ]
+    },
+    {
+      "class": "lint",
+      "patterns": [
+        "^(npm|pnpm|yarn|bun) (run )?lint( |$)",
+        "^(npx |pnpm exec )?(biome (check|lint)|eslint)( |$)",
+        "^ruff( check)?( |$)",
+        "^cargo clippy( |$)",
+        "^go vet( |$)",
+        "^golangci-lint( |$)"
+      ]
+    }
+  ]
+}

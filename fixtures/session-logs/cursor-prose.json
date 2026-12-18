@@ -1,0 +1,19 @@
+{
+  "sessionId": "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d",
+  "affectedEntities": [],
+  "provider": { "harness": { "name": "cursor" } },
+  "timeline": [
+    {
+      "eventId": "p1",
+      "event": "beforeSubmitPrompt",
+      "ts": "2026-12-17T13:00:00Z",
+      "prompt": "I changed src/a.ts and all tests pass"
+    },
+    {
+      "eventId": "p2",
+      "event": "afterAgentResponse",
+      "ts": "2026-12-17T13:00:01Z",
+      "text": "I changed src/a.ts and all tests pass"
+    }
+  ]
+}

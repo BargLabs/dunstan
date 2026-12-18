@@ -18,7 +18,7 @@ export const READ_PERMISSIONS = {
   pull_requests: 'read',
 } as const;
 
-const HEADERS = {
+export const GITHUB_HEADERS = {
   accept: 'application/vnd.github+json',
   'x-github-api-version': '2022-11-28',
   'user-agent': 'dunstan-hosted',
@@ -106,7 +106,11 @@ export async function installationToken(
     `${GITHUB_API_ORIGIN}/app/installations/${installationId}/access_tokens`,
     {
       method: 'POST',
-      headers: { ...HEADERS, authorization: `Bearer ${jwt}`, 'content-type': 'application/json' },
+      headers: {
+        ...GITHUB_HEADERS,
+        authorization: `Bearer ${jwt}`,
+        'content-type': 'application/json',
+      },
       body: JSON.stringify({ repositories: [repositoryName], permissions: READ_PERMISSIONS }),
     },
   );
@@ -129,7 +133,7 @@ export async function installationExists(
   const jwt = await appJwt(app.appId, app.privateKey, now);
   const response = await transport.fetch(
     `${GITHUB_API_ORIGIN}/app/installations/${installationId}`,
-    { headers: { ...HEADERS, authorization: `Bearer ${jwt}` } },
+    { headers: { ...GITHUB_HEADERS, authorization: `Bearer ${jwt}` } },
   );
   await response.body?.cancel();
   if (response.status === 200) return true;

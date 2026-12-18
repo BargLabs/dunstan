@@ -8040,6 +8040,7 @@ var DRAFT_PREDICATE_TYPE = "https://barglabs.ai/dunstan/record/v0.2-draft";
 var GITLAB_SPEC_VERSION = `${SPEC_VERSION}-gitlab-0.1`;
 var GITLAB_PREDICATE_TYPE = "https://barglabs.ai/dunstan/record/v0.1-gitlab";
 var BLOCK_SUBJECT_NAME = "handback-block";
+var SESSION_LOG_SUBJECT_PREFIX = "session-log:";
 var SIGNATURE_NAMESPACE = "dunstan-record";
 var MAX_BLOCK_DEPTH = 32;
 
@@ -10284,6 +10285,9 @@ async function readEvidence(client, input2) {
       evidence.trailers = await readCommitTrailers(client, repository, pr.number);
     }
   }
+  if (input2.pullRequestCommits === true) {
+    evidence.pullRequestCommits = await readCloseBase(client, repository, pr.number);
+  }
   evidence.sources = client.sortedSources();
   return evidence;
 }
@@ -10291,7 +10295,7 @@ async function readEvidence(client, input2) {
 // src/record/checker.ts
 import { readFileSync } from "node:fs";
 var CHECKER_NAME = "dunstan";
-var CHECKER_VERSION = "0.1.27";
+var CHECKER_VERSION = "0.1.28";
 function checkerIdentity(artifact) {
   return {
     name: CHECKER_NAME,
@@ -12800,6 +12804,186 @@ function readReaderClaim(input2, evidence, repository) {
   return claim;
 }
 
+// src/sessionlog/compare.ts
+var SHA1 = /^[0-9a-f]{40}$/;
+var codeUnitOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+function byKindThenValue(a, b) {
+  if (a.kind !== b.kind) return codeUnitOrder(a.kind, b.kind);
+  if (a.value === b.value) return 0;
+  if (a.value === null) return -1;
+  if (b.value === null) return 1;
+  return codeUnitOrder(a.value, b.value);
+}
+var distinct = (ids) => [...new Set(ids)];
+function writtenBy(log) {
+  const out = /* @__PURE__ */ new Set();
+  for (const event of log.events) {
+    if (event.paths === void 0 || !event.completed) continue;
+    for (const p of event.paths) if (p.repoPath !== null) out.add(p.repoPath);
+  }
+  return out;
+}
+function fileList(evidence) {
+  const files = evidence.files;
+  if (files === void 0) return { entries: [], notRead: "evidence_field_unpopulated:files" };
+  if (files.status === "unreadable") {
+    return { entries: [], notRead: `source_unreadable:${files.source}` };
+  }
+  if (files.status === "unpopulated") {
+    return { entries: [], notRead: `evidence_field_unpopulated:${files.field}` };
+  }
+  return { entries: files.entries, notRead: files.complete ? null : "file_list_truncated" };
+}
+function sourceComparison(block, evidence) {
+  const logs = evidence.sessionLogs;
+  if (block === null || logs === void 0) return void 0;
+  const read2 = logs.filter((log) => log.adapter !== null);
+  if (read2.length === 0) return void 0;
+  const every = distinct(read2.map((log) => log.sessionId));
+  const { entries: fileEntries, notRead } = fileList(evidence);
+  const sameFile = (path) => {
+    const names = /* @__PURE__ */ new Set([path]);
+    for (const f of fileEntries) {
+      if (f.previousPath === void 0) continue;
+      if (f.path === path || f.previousPath === path) {
+        names.add(f.path);
+        names.add(f.previousPath);
+      }
+    }
+    return [...names];
+  };
+  const written = read2.map((log) => ({ sessionId: log.sessionId, paths: writtenBy(log) }));
+  const anyWrote = (path) => written.some((w) => w.paths.has(path));
+  const out = [];
+  const declared = new Set(block.filesChanged);
+  for (const path of declared) {
+    if (!sameFile(path).some(anyWrote)) {
+      out.push({ kind: "declared_not_written", value: path, sessionIds: every });
+    }
+  }
+  if (notRead !== null) {
+    out.push({ kind: "files_not_read", value: notRead, sessionIds: every });
+  }
+  const inPullRequest = /* @__PURE__ */ new Set();
+  for (const f of fileEntries) {
+    inPullRequest.add(f.path);
+    if (f.previousPath !== void 0) inPullRequest.add(f.previousPath);
+  }
+  const writers = /* @__PURE__ */ new Map();
+  for (const w of written) {
+    for (const path of w.paths) writers.set(path, [...writers.get(path) ?? [], w.sessionId]);
+  }
+  for (const [path, sessionIds] of writers) {
+    if (notRead !== null || !inPullRequest.has(path)) continue;
+    if (sameFile(path).some((name) => declared.has(name))) continue;
+    out.push({ kind: "written_not_declared", value: path, sessionIds: distinct(sessionIds) });
+  }
+  const ranTests = read2.some((log) => log.events.some((e) => e.class === "test"));
+  const declaresLocalRun = (block.tests ?? []).some((t) => t.record.kind === "local");
+  if (declaresLocalRun && !ranTests) {
+    out.push({ kind: "tests_declared_no_test_command", value: null, sessionIds: every });
+  }
+  const commits = read2.flatMap((log) => log.commits.filter((c) => c !== null));
+  const sha1s = commits.filter((c) => SHA1.test(c));
+  if (sha1s.length > 0 && !sha1s.includes(block.headCommit)) {
+    out.push({ kind: "head_not_in_logs", value: block.headCommit, sessionIds: every });
+  }
+  return out.sort(byKindThenValue);
+}
+function sourceComparisonDigest(entries) {
+  return sha256Canonical(entries);
+}
+
+// src/sessionlog/observed.ts
+var SHA12 = /^[0-9a-f]{40}$/;
+var pass2 = { verdict: "pass" };
+var unverifiable3 = (reason) => ({ verdict: "unverifiable", reason });
+function sessionLogNeedsCommits(entries, headSha) {
+  return entries.some((e) => e.commits.some((c) => c !== null && SHA12.test(c) && c !== headSha));
+}
+function commitProduced(value, evidence) {
+  if (value === null || !SHA12.test(value)) return unverifiable3("commit_format_differs");
+  if (value === evidence.pullRequest.headSha) return pass2;
+  const commits = evidence.pullRequestCommits;
+  if (commits === void 0) return unverifiable3("evidence_field_unpopulated:pullRequestCommits");
+  if (commits.status === "unreadable") return unverifiable3(`source_unreadable:${commits.source}`);
+  if (commits.status === "unpopulated") {
+    return unverifiable3(`evidence_field_unpopulated:${commits.field}`);
+  }
+  return commits.commits.includes(value) ? pass2 : unverifiable3("commit_not_in_pull_request");
+}
+function fileWritten(event, repoPath2, evidence) {
+  if (!event.completed) return unverifiable3("write_not_completed");
+  if (repoPath2 === null) return unverifiable3("path_unmapped");
+  const files = evidence.files;
+  if (files === void 0) return unverifiable3("evidence_field_unpopulated:files");
+  if (files.status === "unreadable") return unverifiable3(`source_unreadable:${files.source}`);
+  if (files.status === "unpopulated")
+    return unverifiable3(`evidence_field_unpopulated:${files.field}`);
+  if (files.entries.some((f) => f.path === repoPath2 || f.previousPath === repoPath2)) return pass2;
+  return files.complete ? unverifiable3("path_not_in_pull_request") : unverifiable3("file_list_truncated");
+}
+function commandRun(event) {
+  return unverifiable3(
+    event.class === "unclassified" ? "command_unclassified" : "command_local_only"
+  );
+}
+function observedClaims(evidence) {
+  const out = [];
+  const push = (claim, decided2) => {
+    out.push(
+      decided2.verdict === "pass" ? { ...claim, verdict: "pass" } : { ...claim, verdict: "unverifiable", reason: decided2.reason }
+    );
+  };
+  (evidence.sessionLogs ?? []).forEach((log, i) => {
+    const { sessionId } = log;
+    log.events.forEach((event, j) => {
+      const at = `/sessionLogs/${i}/events/${j}`;
+      if (event.paths !== void 0) {
+        event.paths.forEach((p, k) => {
+          push(
+            {
+              id: `file_written:${at}/paths/${k}`,
+              kind: "file_written",
+              sessionId,
+              eventId: event.eventId,
+              value: p.repoPath
+            },
+            fileWritten(event, p.repoPath, evidence)
+          );
+        });
+      } else if (event.class !== void 0) {
+        push(
+          {
+            id: `command_run:${at}`,
+            kind: "command_run",
+            sessionId,
+            eventId: event.eventId,
+            value: event.class
+          },
+          commandRun(event)
+        );
+      }
+    });
+    log.commits.forEach((commit, k) => {
+      push(
+        {
+          id: `commit_produced:/sessionLogs/${i}/commits/${k}`,
+          kind: "commit_produced",
+          sessionId,
+          eventId: null,
+          value: commit
+        },
+        commitProduced(commit, evidence)
+      );
+    });
+  });
+  return out;
+}
+function observedClaimsDigest(claims) {
+  return sha256Canonical(claims);
+}
+
 // src/record/build.ts
 function recordBlock(extract) {
   switch (extract.status) {
@@ -12836,7 +13020,7 @@ function isDraftBlock(block) {
 function claimsFor(block, evidence, repository) {
   return block.status === "found" ? runChecks(block.value, evidence, repository) : [];
 }
-function statementSubjects(block, subject) {
+function statementSubjects(block, subject, sessionLogs) {
   const subjects = [
     {
       name: `git+https://${subject.forge?.host ?? "github.com"}/${subject.repository}@${subject.headSha}`,
@@ -12846,10 +13030,19 @@ function statementSubjects(block, subject) {
   if (block.status === "found") {
     subjects.push({ name: BLOCK_SUBJECT_NAME, digest: { sha256: block.sha256 } });
   }
+  for (const log of sessionLogs ?? []) {
+    subjects.push({
+      name: `${SESSION_LOG_SUBJECT_PREFIX}${log.sessionId}`,
+      digest: { sha256: log.sha256 }
+    });
+  }
   return subjects;
 }
-function rerunCommands(recordFile) {
-  return { offline: `dunstan verify ${recordFile}`, online: `dunstan rerun ${recordFile}` };
+function rerunCommands(recordFile, onlineArgs = []) {
+  return {
+    offline: `dunstan verify ${recordFile}`,
+    online: ["dunstan rerun", recordFile, ...onlineArgs].join(" ")
+  };
 }
 function readerClaimsDigest(readerClaims) {
   return sha256Canonical(readerClaims);
@@ -12876,7 +13069,7 @@ function buildRecord(input2) {
   );
   const record = {
     _type: STATEMENT_TYPE,
-    subject: statementSubjects(block, subject),
+    subject: statementSubjects(block, subject, evidence.sessionLogs),
     predicateType: PREDICATE_TYPE,
     predicate: {
       spec: SPEC_VERSION,
@@ -12896,11 +13089,11 @@ function buildRecord(input2) {
     }
   };
   const scans = isDraftBlock(block) || evidence.scanRecords !== void 0;
-  const draftEvidence = evidence.baseline !== void 0 || evidence.testPaths !== void 0 || evidence.trailers !== void 0;
+  const draftEvidence = evidence.baseline !== void 0 || evidence.testPaths !== void 0 || evidence.trailers !== void 0 || evidence.sessionLogs !== void 0 || evidence.pullRequestCommits !== void 0;
   if (input2.forge !== void 0) {
     if (readerClaims !== void 0 || advisory !== void 0 || draftEvidence || scans) {
       throw new Error(
-        "a GitLab record carries no reader claims, advisories, baseline, test paths, trailers or scans in this draft"
+        "a GitLab record carries no reader claims, advisories, baseline, test paths, trailers, session logs or scans in this draft"
       );
     }
     record.predicateType = GITLAB_PREDICATE_TYPE;
@@ -12917,6 +13110,16 @@ function buildRecord(input2) {
   if (advisory !== void 0) {
     record.predicate.advisory = advisory;
     record.predicate.digests.advisory = advisoryDigest(advisory);
+  }
+  if (evidence.sessionLogs !== void 0) {
+    const observed = observedClaims(evidence);
+    record.predicate.observedClaims = observed;
+    record.predicate.digests.observedClaims = observedClaimsDigest(observed);
+  }
+  const compared = sourceComparison(block.status === "found" ? block.value : null, evidence);
+  if (compared !== void 0) {
+    record.predicate.sourceComparison = compared;
+    record.predicate.digests.sourceComparison = sourceComparisonDigest(compared);
   }
   return record;
 }
@@ -13117,11 +13320,46 @@ var FILES = { "handback-block-0.1.schema.json": `{
   "additionalProperties": false,
   "properties": {
     "_type": { "$ref": "record-0.1.schema.json#/properties/_type" },
-    "subject": { "$ref": "record-0.1.schema.json#/properties/subject" },
+    "subject": {
+      "description": "The 0.1 subject (the head, then the block when one is found), then one entry per session log (D.17), in the order given.",
+      "type": "array",
+      "minItems": 1,
+      "prefixItems": [{ "$ref": "record-0.1.schema.json#/$defs/commitSubject" }]
+    },
     "predicateType": { "const": "https://barglabs.ai/dunstan/record/v0.2-draft" },
     "predicate": { "$ref": "#/$defs/predicate" }
   },
-  "allOf": [{ "$ref": "record-0.1.schema.json#/allOf/0" }],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "properties": { "block": { "properties": { "status": { "const": "found" } } } }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "subject": {
+            "minItems": 2,
+            "prefixItems": [
+              { "$ref": "record-0.1.schema.json#/$defs/commitSubject" },
+              { "$ref": "record-0.1.schema.json#/$defs/blockSubject" }
+            ],
+            "items": { "$ref": "#/$defs/sessionLogSubject" }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "subject": {
+            "prefixItems": [{ "$ref": "record-0.1.schema.json#/$defs/commitSubject" }],
+            "items": { "$ref": "#/$defs/sessionLogSubject" }
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "predicate": {
       "type": "object",
@@ -13173,6 +13411,16 @@ var FILES = { "handback-block-0.1.schema.json": `{
           "items": { "$ref": "#/$defs/readerClaim" }
         },
         "advisory": { "$ref": "#/$defs/advisory" },
+        "observedClaims": {
+          "description": "D.17: claims observed in the session logs evidence.sessionLogs holds, in log order and then timeline order, each checked against the record. They never enter the record's verdict or claims, and none is a fail.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/observedClaim" }
+        },
+        "sourceComparison": {
+          "description": "D.17.8: where a found block and the session logs differ, sorted by kind and then by value in code-unit order. Context only: no entry carries a verdict, and none enters the record's verdict, claims or observedClaims.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/sourceComparison" }
+        },
         "digests": {
           "type": "object",
           "required": ["claims", "evidence"],
@@ -13181,7 +13429,9 @@ var FILES = { "handback-block-0.1.schema.json": `{
             "claims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "evidence": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "readerClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
-            "advisory": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
+            "advisory": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "observedClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "sourceComparison": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
           }
         },
         "rerun": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/rerun" },
@@ -13193,6 +13443,19 @@ var FILES = { "handback-block-0.1.schema.json": `{
         },
         "advisory": {
           "properties": { "digests": { "required": ["advisory"] } }
+        },
+        "observedClaims": {
+          "properties": {
+            "digests": { "required": ["observedClaims"] },
+            "evidence": { "required": ["sessionLogs"] }
+          }
+        },
+        "sourceComparison": {
+          "properties": {
+            "digests": { "required": ["sourceComparison"] },
+            "evidence": { "required": ["sessionLogs"] },
+            "block": { "properties": { "status": { "const": "found" } } }
+          }
         }
       }
     },
@@ -13227,6 +13490,16 @@ var FILES = { "handback-block-0.1.schema.json": `{
           "description": "D.15: per distinct sarif record a DRAFT block's scans name, in order of first appearance, its candidate runs at the head, or why they could not be read.",
           "type": "array",
           "items": { "$ref": "#/$defs/scanRecordEvidence" }
+        },
+        "sessionLogs": {
+          "description": "D.17: one entry per session log the consumer gave, in the order given.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/sessionLog" }
+        },
+        "pullRequestCommits": {
+          "description": "D.17: the pull request's commits, read as the close rows read them, only when a session log names a 40-hex commit that is not the head.",
+          "$ref": "record-0.1.schema.json#/$defs/evidence/properties/closeEvents/properties/pullRequest"
         },
         "sources": {
           "type": "array",
@@ -13480,6 +13753,216 @@ var FILES = { "handback-block-0.1.schema.json": `{
       },
       "if": { "required": ["note"] },
       "then": { "properties": { "key": { "const": "Agent-Logs-Url" } } }
+    },
+    "sessionLogSubject": {
+      "description": "D.17: a session log the record read, by the SHA-256 of its bytes as read.",
+      "type": "object",
+      "required": ["name", "digest"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^session-log:.+$" },
+        "digest": {
+          "type": "object",
+          "required": ["sha256"],
+          "additionalProperties": false,
+          "properties": { "sha256": { "$ref": "record-0.1.schema.json#/$defs/sha256" } }
+        }
+      }
+    },
+    "sessionLog": {
+      "description": "D.17: one session log as the record keeps it: the tool events a rule read, never a prompt, a response, a command string, an absolute path or a hash value.",
+      "type": "object",
+      "required": [
+        "sessionId",
+        "parentSessionId",
+        "sha256",
+        "provider",
+        "adapter",
+        "rules",
+        "events",
+        "commits",
+        "counts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 },
+        "parentSessionId": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "sha256": {
+          "description": "SHA-256 over the log file's bytes as read.",
+          "$ref": "record-0.1.schema.json#/$defs/sha256"
+        },
+        "provider": {
+          "description": "Harness, agent and model names, as the log gives them.",
+          "type": "object",
+          "required": ["harness", "agent", "models"],
+          "additionalProperties": false,
+          "properties": {
+            "harness": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+            "agent": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+            "models": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "adapter": {
+          "description": "The rules' adapter for the log's harness, or null for a harness with none: then no event is read.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["name", "version"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "version": { "type": "string", "minLength": 1 }
+              }
+            }
+          ]
+        },
+        "rules": {
+          "description": "The extraction rules, by version and the SHA-256 over their JCS bytes (D.17.2).",
+          "type": "object",
+          "required": ["version", "sha256"],
+          "additionalProperties": false,
+          "properties": {
+            "version": { "type": "string", "minLength": 1, "maxLength": 100 },
+            "sha256": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
+          }
+        },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/sessionLogEvent" } },
+        "commits": {
+          "description": "Each affectedEntities gitCommit: 40 or 64 lowercase hex as given, null for any other form.",
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
+              { "type": "null" }
+            ]
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": [
+            "events",
+            "unmappedPaths",
+            "unclassifiedCommands",
+            "unsupportedEvents",
+            "notCompletedWrites"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "events": {
+              "description": "The log's events by name, every event counted, prose included.",
+              "type": "object",
+              "additionalProperties": { "type": "integer", "minimum": 1 }
+            },
+            "unmappedPaths": { "type": "integer", "minimum": 0 },
+            "unclassifiedCommands": { "type": "integer", "minimum": 0 },
+            "unsupportedEvents": { "type": "integer", "minimum": 0 },
+            "notCompletedWrites": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "sessionLogEvent": {
+      "description": "D.17: a tool event a rule read: a write, with the repository paths it wrote, or a shell command, with its class and the id of the pattern that matched, never the command.",
+      "type": "object",
+      "required": ["eventId", "event", "toolName", "toolUseId", "completed"],
+      "additionalProperties": false,
+      "properties": {
+        "eventId": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "event": { "enum": ["preToolUse", "postToolUse"] },
+        "toolName": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "toolUseId": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "class": { "enum": ["test", "build", "lint", "unclassified"] },
+        "pattern": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["repoPath", "hashGiven"],
+            "additionalProperties": false,
+            "properties": {
+              "repoPath": {
+                "oneOf": [
+                  { "$ref": "handback-block-0.1.schema.json#/$defs/repoPath" },
+                  { "type": "null" }
+                ]
+              },
+              "hashGiven": { "type": "boolean" }
+            }
+          }
+        },
+        "completed": { "type": "boolean" }
+      },
+      "oneOf": [
+        {
+          "required": ["paths"],
+          "not": { "anyOf": [{ "required": ["class"] }, { "required": ["pattern"] }] }
+        },
+        {
+          "required": ["class"],
+          "not": { "required": ["paths"] },
+          "if": { "properties": { "class": { "const": "unclassified" } } },
+          "then": { "not": { "required": ["pattern"] } },
+          "else": { "required": ["pattern"] }
+        }
+      ]
+    },
+    "observedClaim": {
+      "description": "D.17.4: a claim observed in a session log, and its check. pass or unverifiable, never fail.",
+      "type": "object",
+      "required": ["id", "kind", "sessionId", "eventId", "value", "verdict"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(?:file_written:/sessionLogs/[0-9]+/events/[0-9]+/paths/[0-9]+|command_run:/sessionLogs/[0-9]+/events/[0-9]+|commit_produced:/sessionLogs/[0-9]+/commits/[0-9]+)$"
+        },
+        "kind": { "enum": ["file_written", "command_run", "commit_produced"] },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "eventId": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "value": {
+          "description": "file_written: the repository path, or null for an unmapped one. command_run: the command's class. commit_produced: the commit as the log gives it, or null for a form that is not 40 or 64 hex.",
+          "oneOf": [{ "type": "string" }, { "type": "null" }]
+        },
+        "verdict": { "enum": ["pass", "unverifiable"] },
+        "reason": { "$ref": "#/$defs/observedReason" }
+      },
+      "if": { "properties": { "verdict": { "const": "pass" } } },
+      "then": { "not": { "required": ["reason"] } },
+      "else": { "required": ["reason"] }
+    },
+    "sourceComparison": {
+      "description": "D.17.8: one difference between a found block and the session logs. No verdict. value is the path for declared_not_written and written_not_declared, the reason the pull request's file list was not read in full for files_not_read, the block's head commit for head_not_in_logs, and null for tests_declared_no_test_command.",
+      "type": "object",
+      "required": ["kind", "value", "sessionIds"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "declared_not_written",
+            "written_not_declared",
+            "files_not_read",
+            "tests_declared_no_test_command",
+            "head_not_in_logs"
+          ]
+        },
+        "value": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] },
+        "sessionIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "if": { "properties": { "kind": { "const": "tests_declared_no_test_command" } } },
+      "then": { "properties": { "value": { "type": "null" } } },
+      "else": { "properties": { "value": { "type": "string" } } }
+    },
+    "observedReason": {
+      "description": "D.17.4: the DRAFT reasons of an observed claim, and the section 16 reasons it reuses.",
+      "type": "string",
+      "pattern": "^(?:commit_not_in_pull_request|commit_format_differs|path_not_in_pull_request|write_not_completed|path_unmapped|command_local_only|command_unclassified|file_list_truncated|evidence_field_unpopulated:[A-Za-z0-9_.]+|source_unreadable:(?:pull_request_files|pull_request_commits))$"
     },
     "handbackBlock": {
       "description": "D.15: a DRAFT block. Every 0.1 member as the 0.1 block schema has it, and scans. A checker reads it only when asked to; a 0.1 block with scans stays invalid.",
@@ -14478,10 +14961,14 @@ async function checkAt(input2, pr) {
     block: proposed === void 0 ? found : readingBlock(found, proposed, pr.evidence.headSha),
     excludedCheckRunIds: [...input2.excludedCheckRunIds ?? [], ...ownRuns],
     ...input2.baseTests === true ? { baseTests: true } : {},
-    ...input2.trailers === true ? { trailers: true } : {}
+    ...input2.trailers === true ? { trailers: true } : {},
+    ...input2.sessionLogs !== void 0 && sessionLogNeedsCommits(input2.sessionLogs.entries, pr.evidence.headSha) ? { pullRequestCommits: true } : {}
   });
   if (input2.testPaths !== void 0 && input2.testPaths.length > 0 && found !== null) {
     evidence.testPaths = { patterns: [...input2.testPaths] };
+  }
+  if (input2.sessionLogs !== void 0) {
+    evidence.sessionLogs = input2.sessionLogs.entries.map((e) => structuredClone(e));
   }
   const paths = proposed === void 0 ? [] : pathsToRead(proposed, evidence, repository);
   const pathsAtHead = paths.length === 0 ? [] : await input2.readers.pathObjects({ repository, headSha: pr.evidence.headSha, paths });
@@ -14498,7 +14985,7 @@ async function checkAt(input2, pr) {
     block,
     repository,
     evidence,
-    rerun: rerunCommands(input2.recordFile),
+    rerun: rerunCommands(input2.recordFile, input2.sessionLogs?.rerunArgs ?? []),
     ...input2.assurance === void 0 ? {} : { assurance: input2.assurance },
     ...proposed === void 0 ? {} : {
       advisory: proposed,
@@ -14828,10 +15315,10 @@ function parseReportSource(value) {
 }
 function parseInputs(env) {
   const reportSource = parseReportSource(input(env, "report-source"));
-  const unverifiable3 = input(env, "unverifiable-conclusion") || "failure";
-  if (unverifiable3 !== "failure" && unverifiable3 !== "neutral") {
+  const unverifiable4 = input(env, "unverifiable-conclusion") || "failure";
+  if (unverifiable4 !== "failure" && unverifiable4 !== "neutral") {
     throw new ActionError(
-      `unverifiable-conclusion must be failure or neutral, not "${unverifiable3}"`
+      `unverifiable-conclusion must be failure or neutral, not "${unverifiable4}"`
     );
   }
   const keyPath = input(env, "sign-key-path");
@@ -14856,7 +15343,7 @@ function parseInputs(env) {
   }
   return {
     reportSource,
-    unverifiableConclusion: unverifiable3,
+    unverifiableConclusion: unverifiable4,
     ...keyPath === "" ? {} : { sign: { keyPath, signer } },
     advisory: advisory === "true",
     baseTests: baseTests === "true",
@@ -15286,9 +15773,9 @@ var SCAN_REMEDIES = {
 };
 
 // src/action/outcome.ts
-function conclusionFor(verdict, unverifiable3) {
+function conclusionFor(verdict, unverifiable4) {
   if (verdict === "pass") return "success";
-  if (verdict === "unverifiable") return unverifiable3;
+  if (verdict === "unverifiable") return unverifiable4;
   return "failure";
 }
 var ARTIFACT_NAME = "dunstan-record";

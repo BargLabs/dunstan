@@ -78,7 +78,11 @@ describe('the published schemas', () => {
   it('allow exactly the claim reasons the spec lists in section 16', () => {
     const spec = readFileSync(new URL('../../spec/claim-format.md', import.meta.url), 'utf8');
     const start = spec.indexOf('## 16. Reason codes');
-    const table = spec.slice(start, spec.indexOf('\n## ', start));
+    // The 0.1 table, which ends where the DRAFT reasons (D.17.4) begin.
+    const end = spec.indexOf('\n**DRAFT reasons.**', start);
+    expect(end).toBeGreaterThan(start);
+    expect(end).toBeLessThan(spec.indexOf('\n## ', start));
+    const table = spec.slice(start, end);
     const rows = [...table.matchAll(/^\| `([^`]+)` \| (\w+) \|/gm)];
     const claimReasons = rows
       .filter(([, , verdict]) => verdict !== 'block')

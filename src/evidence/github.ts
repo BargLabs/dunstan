@@ -1381,6 +1381,10 @@ export interface ReadEvidenceInput {
   // DRAFT 0.2.0 (D.16): also read the pull request's commit message bodies and keep their trailers,
   // into `trailers`. Off by default; it changes no 0.1 section and no claim row reads it.
   trailers?: boolean;
+  // DRAFT 0.2.0 (D.17): also read the pull request's commits, as the close rows read them, into
+  // `pullRequestCommits`, for a session log's commit that is not the head. Read with or without a
+  // block; no claim row reads it.
+  pullRequestCommits?: boolean;
 }
 
 export async function readEvidence(
@@ -1461,6 +1465,9 @@ export async function readEvidence(
     if (input.trailers === true) {
       evidence.trailers = await readCommitTrailers(client, repository, pr.number);
     }
+  }
+  if (input.pullRequestCommits === true) {
+    evidence.pullRequestCommits = await readCloseBase(client, repository, pr.number);
   }
   evidence.sources = client.sortedSources();
   return evidence;

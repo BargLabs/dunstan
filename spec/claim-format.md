@@ -806,7 +806,13 @@ A DRAFT record can carry more evidence to print as context: a baseline, the test
 request's base commit (D.13), and test paths, the patterns the consumer counts as test files, by
 which the changed files that are tests are listed (D.14). It can also carry commit trailers, what
 the pull request's commits declare of their session's logs and their authorship (D.16), printed
-after the verdict: a declaration, never evidence.
+after the verdict: a declaration, never evidence. And it can carry session logs (D.17): one line per
+session, printed after the verdict, gives how many observed claims the session has, how many the
+pull request holds, and why the rest are unverifiable. After those lines, where a found block and
+the logs differ (D.17.8): a declared file no write tool in the logs wrote, a written pull request
+file the block did not declare, a pull request file list not read in full, a declared local test run
+with no test command in any log, and a declared head no log names. A missing event is not proof that something did not happen, so none of these is a
+claim row or a verdict.
 
 ## 9. The record
 
@@ -967,6 +973,9 @@ record reads in in-toto, SLSA and other formats' terms, with what does not carry
   report.
 - With `--trailers` (DRAFT D.16) the checker reads the pull request's commit message bodies and
   keeps only the trailer lines D.16 names; it never fetches a URL a trailer gives.
+- With `--session-log` (DRAFT D.17) a record publishes session ids, harness, agent and model names,
+  tool names, the repository paths a session wrote, and command classes and pattern ids; never a
+  prompt, a response, a command string, an absolute path or a hash.
 
 ## 15. Examples
 
@@ -1027,6 +1036,19 @@ against the schemas and check each record's block, report and claim and evidence
 | `no_deployment` | fail | No successful deployment to the environment by the declared time. |
 | `evidence_field_unpopulated:<field>` | unverifiable | The source answered without the field. |
 | `source_unreadable:<kind>` | unverifiable | The source errored. |
+
+**DRAFT reasons.** Not part of 0.1: no claim row gives them, and a 0.1 record never carries them.
+An observed claim (DRAFT D.17.4) gives them, in a DRAFT record only, with its verdict.
+
+| Reason | Verdict | Meaning |
+| --- | --- | --- |
+| `commit_not_in_pull_request` | unverifiable | DRAFT (D.17.4): the commit a session log names is neither the head nor one of the pull request's commits. |
+| `commit_format_differs` | unverifiable | DRAFT (D.17.4): the commit a session log names is not 40 hex (64 hex, or another form). |
+| `path_not_in_pull_request` | unverifiable | DRAFT (D.17.4): a path a session's tool wrote is not among the pull request's complete changed files. |
+| `write_not_completed` | unverifiable | DRAFT (D.17.4): the write has a `preToolUse` and no `postToolUse`. |
+| `path_unmapped` | unverifiable | DRAFT (D.17.4): the path is not under `--session-log-root`, or no root was given. |
+| `command_local_only` | unverifiable | DRAFT (D.17.4): a classified command ran on the agent's machine, which the record does not hold. |
+| `command_unclassified` | unverifiable | DRAFT (D.17.4): a command no pattern of the rules classifies. |
 
 ## 17. Changes
 
@@ -1760,8 +1782,9 @@ against the schemas and check each record's block, report and claim and evidence
 > 0.1.4. Sections 1 to 17, `handback-block-0.1.schema.json`, `record-0.1.schema.json` and every 0.1
 > verdict stand as written. A 0.1.4 checker ignores this section. The key words of section 1 are
 > used here to say what 0.2.0 would require if it is adopted. Until then they bind nothing. Open
-> questions are in D.10, D.11.8 and D.15. The reference implementations are `src/retrieval/` and
-> `src/advisory/`, and the rationale is in `docs/retrieval.md` and `docs/advisory.md`.
+> questions are in D.10, D.11.8, D.15 and D.17.7. The reference implementations are
+> `src/retrieval/`, `src/advisory/` and `src/sessionlog/`, and the rationale is in
+> `docs/retrieval.md` and `docs/advisory.md`.
 
 ### D.1 Scope
 
@@ -1774,14 +1797,18 @@ which a checker reads only when asked to.
 
 ### D.2 The record
 
-A record that carries `readerClaims`, `advisory` (D.11), the evidence member `baseline` (D.13), `testPaths` (D.14), `scanRecords` (D.15) or `trailers` (D.16), or a DRAFT block (D.15), has `predicateType`
+A record that carries `readerClaims`, `advisory` (D.11), `observedClaims` (D.17), the evidence member `baseline` (D.13), `testPaths` (D.14), `scanRecords` (D.15), `trailers` (D.16), `sessionLogs` or `pullRequestCommits` (D.17), or a DRAFT block (D.15), has `predicateType`
 `https://barglabs.ai/dunstan/record/v0.2-draft` and `spec` `"0.2.0-draft"`, and validates against
 `spec/schema/record-0.2-draft.schema.json`. That schema refers to the 0.1 schema for every member the
 two share. A record with none of them is written to 0.1, unchanged.
 
 The predicate gains `readerClaims` (D.5) and `digests.readerClaims`, the SHA-256 over the JCS bytes
 of the `readerClaims` array (section 10). `digests.readerClaims` is REQUIRED when `readerClaims` is
-present. The evidence gains `items`, and so `digests.evidence` covers it.
+present. The evidence gains `items`, and so `digests.evidence` covers it. With session logs (D.17)
+the predicate gains `observedClaims` and `digests.observedClaims`, the evidence `sessionLogs` and
+`pullRequestCommits`, and the statement one subject entry per log after the 0.1 entries. With a
+found block and a log a supported adapter read, the predicate also gains `sourceComparison` and
+`digests.sourceComparison` (D.17.8).
 
 ### D.3 Record items
 
@@ -2011,7 +2038,8 @@ on its own.
 **Offline verify** recomputes each reader claim's check (D.6) from its **recorded** candidates, not
 from a fresh retrieval, and compares `observed`, `verdict` and `reason`, and `digests.readerClaims`,
 byte for byte. So the verdict reproduces even where retrieval would rank differently on another
-machine or in another version. An online re-run of a draft record is not defined by this draft.
+machine or in another version. An online re-run of a draft record is not defined by this draft,
+except for a record with session logs (D.17.5).
 
 ### D.9 What a record would newly publish
 
@@ -2020,7 +2048,10 @@ commit headlines; timeline event types, refs and details; test case names and ou
 record; and retrieval scores. It would still hold no file contents and no report text. With commit
 trailers (D.16), it would also publish the values of the trailers D.16 keeps, which can include the
 names and email addresses a `Co-Authored-By` or `Assisted-by` trailer gives; still no commit
-message.
+message. With session logs (D.17), it would also publish session ids and their parents; harness,
+agent and model names; tool names and event ids; the repository paths a session's tools wrote;
+command classes and pattern ids; the commits a log names; and the pull request's commit ids. Never a
+prompt, a response, a command string, an absolute path or a hash.
 
 ### D.10 Open questions for the operator
 
@@ -2377,6 +2408,43 @@ nothing is at that path at the head.
    unchanged.
 
 ### D.12 Changes to this draft
+
+- **2026-12-18.** D.17.8, comparing a block with session logs. With `--session-log`, a found block
+  and at least one log a supported adapter read, the predicate gains `sourceComparison`, where the
+  block and the logs differ (`declared_not_written`, `written_not_declared`, `files_not_read`,
+  `tests_declared_no_test_command`, `head_not_in_logs`), each `{kind, value, sessionIds}`, sorted
+  by kind and then value, with `digests.sourceComparison`. No entry carries a verdict, and none
+  enters the verdict, the claim rows, `digests.claims` or `observedClaims`; no reason is added. It
+  is printed after the session lines as section 8.3 context, a declared file no write tool wrote
+  worded as just that, and offline verify recomputes it. D.2 names the member, section 8.3 the
+  lines, and D.17.4 points to it. D.9 and section 14 are unchanged: it publishes nothing D.17 did
+  not. The DRAFT schema gains `sourceComparison` (a predicate member and a `$defs` entry) and
+  `digests.sourceComparison`. Reference implementation: `src/sessionlog/compare.ts` and `dunstan
+  check --session-log` (the CLI only). A record without `--session-log` is written as before. By the
+  operator's rulings of 2026-12-18: a pull request file list not read in full is said so by
+  `files_not_read`, with the reason D.17.4 gives, and no written path is compared without it;
+  `tests_declared_no_test_command` counts only a `tests` entry whose record is `local`; an absence
+  kind names the logs an adapter read, not every log given; and `head_not_in_logs` is written as
+  drafted, a commit pushed after the session included.
+
+- **2026-12-18.** D.17, observed claims from session logs, by the operator's ruling of 2026-12-17
+  (format C: in this draft, behind a flag, outside the verdict; 0.1 unchanged). With `dunstan check
+  --session-log <file>` (one per session) and `--session-log-root <abs path>`, each log's
+  `timeline` is read by fixed rules (`session-log-rules-0.1.0`, named by its digest; no model,
+  network or clock) and kept as `evidence.sessionLogs`: the tool events a rule read, with paths
+  mapped to the repository or counted as unmapped, command classes and pattern ids, never a prompt,
+  a response, a command string, an absolute path or a hash. `predicate.observedClaims`
+  (`file_written`, `command_run`, `commit_produced`), each `pass` or `unverifiable`, never `fail`,
+  with `digests.observedClaims`, and one subject entry per log. The pull request's commits are read
+  as `evidence.pullRequestCommits` only for a log's 40-hex commit that is not the head. Seven new
+  reasons, DRAFT, in section 16. The verdict, the claim rows and every 0.1 member are unchanged,
+  and a record without the flag is written as before. D.2 names the members; section 8.3 names the
+  context line; D.9 and section 14 say what it publishes; D.8 gains the one DRAFT record an online
+  re-run is defined for (D.17.5). The DRAFT schema gains `sessionLogs`, `sessionLog`,
+  `sessionLogEvent`, `pullRequestCommits`, `observedClaims`, `observedClaim`, `observedReason`,
+  `digests.observedClaims` and a subject that admits a session log's entry. Reference
+  implementation: `src/sessionlog/` and `dunstan check --session-log` (the CLI only). The operator
+  ruled on 2026-12-18 that an observed claim never fails (D.17.7).
 
 - **2026-12-11.** D.16, commit trailers: with `dunstan check --trailers`, each commit message body
   of the pull request is read with one fixed GraphQL query (`oid` and `messageBody` only), its
@@ -3024,6 +3092,268 @@ record is not defined.
 **What a record would newly publish.** Beyond section 14: the values of the trailers kept, which can
 include the names and email addresses a `Co-Authored-By` or `Assisted-by` trailer gives, and the link
 an `Agent-Logs-Url` gives. Never a commit message.
+
+### D.17 Observed claims from session logs
+
+This subsection is DRAFT, as is everything under DRAFT 0.2.0. It adds no claim row and changes no
+verdict.
+
+#### D.17.1 Scope
+
+A **session log** is a timeline of a coding agent's harness hook events: a JSON object whose
+`timeline` is an array of events, each with an `eventId`, an `event` name (`preToolUse`,
+`postToolUse`, `beforeSubmitPrompt`, `afterAgentResponse`, `sessionEnd`, …) and a `ts`, beside a
+top-level `sessionId`, `parentSessionId`, `affectedEntities` (for example
+`[{"gitCommit": "<id>"}]`) and `provider` (harness, agent and models). A tool event carries the
+producer's own field names: `tool_name`, `tool_use_id`, `tool_input` (for a shell tool,
+`tool_input.command`) and, for a file tool, `path_hashes`, an object from an absolute path to a hash
+or `null`.
+
+A checker reads such a log only when asked: `dunstan check --session-log <file>`, given once per
+file, one file per session. What it finds there are **observed claims**: what the session's tools
+wrote, ran and committed, each checked against the record. They are information for whoever reads
+the record:
+
+- Observed claims MUST NOT enter `predicate.verdict` or `predicate.claims`. A report with no block
+  stays `unverifiable` (`block_missing`) whatever its logs show, and a block's verdict is the same
+  with or without them.
+- No observed claim is `fail` (D.17.4).
+
+GitHub only in this draft, and the CLI only: no Action input, MCP tool option or hosted read.
+
+#### D.17.2 Extraction
+
+The extractor reads the log's `timeline` array, never a member named `events`. It MUST be
+deterministic and MUST NOT use a model, the network or a clock. It reads tool events only: a prompt,
+a response, a tool's output and every other text propose nothing, and each event is counted by its
+name only.
+
+- **Adapters.** The log's `provider.harness.name` selects an adapter of the rules, which names the
+  harness's write tools, shell tools and the `tool_input` fields that hold a path. A harness with no
+  adapter gives no event and no commit; its tool events are counted as unsupported. That is never
+  an error and never a pass.
+- **A write.** A write tool's `postToolUse` is a completed write. Its paths are the `path_hashes`
+  keys, or else the first of the adapter's path fields in `tool_input`, each once, in the order
+  given. A write tool's `preToolUse` with no `postToolUse` of the same `tool_use_id` is a write that
+  did not complete.
+- **A shell command.** A shell tool's `preToolUse` with a string `tool_input.command` is a command.
+  Its class is `test`, `build` or `lint`, by the first matching pattern of the rules, each anchored
+  at the start of the command, or `unclassified`. It is completed when a `postToolUse` of the same
+  `tool_use_id` exists. Nothing is read from its output.
+- **A commit.** Each `affectedEntities[].gitCommit`.
+
+The rules are `src/sessionlog/rules.json` and are named by `{version, sha256}`, the SHA-256 over the
+JCS bytes of the rules data (section 10), as D.11.3 names the advisory grammar: any change to a
+tool list or a pattern changes it. For `session-log-rules-0.1.0`, the rules as this draft gives
+them:
+
+```
+e5f7c58b2e22b164b7fd410d17060b2c37d96c9f13019900fadafd50165e6ea7
+```
+
+**The repository root.** Paths in a log are absolute paths on the agent's machine. The consumer
+gives the repository's root there with `--session-log-root <abs path>`. A path is mapped to a
+repository path only when it lies under the root and the rest holds no empty, `.` or `..` segment
+and no NUL; any other path is unmapped. Without `--session-log-root` every path is unmapped. The
+checker never guesses a root.
+
+A log that is not JSON, is not a JSON object, has no `timeline` array or has no `sessionId` string
+is refused: the command exits with a usage error naming the file, and no record is written.
+
+#### D.17.3 The record
+
+**`evidence.sessionLogs`**: one entry per file given, in the order given:
+
+```json
+{ "sessionId": "0c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5", "parentSessionId": null,
+  "sha256": "<64 hex>",
+  "provider": { "harness": "cursor", "agent": "example-agent", "models": ["example-model"] },
+  "adapter": { "name": "cursor", "version": "0.1.0" },
+  "rules": { "version": "session-log-rules-0.1.0", "sha256": "<64 hex>" },
+  "events": [
+    { "eventId": "e3", "event": "postToolUse", "toolName": "Write", "toolUseId": "t1",
+      "paths": [ { "repoPath": "src/a.ts", "hashGiven": true } ], "completed": true },
+    { "eventId": "c1", "event": "preToolUse", "toolName": "Shell", "toolUseId": "s1",
+      "class": "test", "pattern": "test.package-manager", "completed": true } ],
+  "commits": [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ],
+  "counts": { "events": { "postToolUse": 2, "preToolUse": 2, "sessionEnd": 1 },
+              "unmappedPaths": 0, "unclassifiedCommands": 0, "unsupportedEvents": 0,
+              "notCompletedWrites": 0 } }
+```
+
+- `sha256` is over the log file's bytes as read.
+- `provider` holds the harness, agent and model names, as the log gives them.
+- `adapter` is the adapter that read the log, or `null` for a harness with none.
+- `events` holds only the tool events a rule read: a completed write's `postToolUse` (or a write's
+  lone `preToolUse`) with its `paths`, and a command's `preToolUse` with its `class` and, for a
+  classified command, the id of the `pattern` that matched it. `repoPath` is `null` for an unmapped
+  path.
+- `commits` holds each `gitCommit`: 40 or 64 lowercase hex as given, and `null` for any other form.
+- `counts` gives every event by name, and the counts of unmapped paths, unclassified commands,
+  tool events of a harness with no adapter (`unsupportedEvents`) and writes that did not complete.
+
+What `sessionLogs` never holds:
+
+- a prompt, a response or any other text of the log;
+- a command string. A shell event records only its class and the pattern id, because a command line
+  can carry a token;
+- an absolute path. An unmapped path is counted, and recorded as `null`;
+- a hash value. `hashGiven` only, by section 2.
+
+**`evidence.pullRequestCommits`**: the pull request's commits, read as the close rows read them
+(section 7.4: GitHub lists at most 250, and a list shorter than the count it gives is unreadable),
+written only when a log names a 40-hex commit that is not the head. Its value is the
+`closeEvents.pullRequest` member's shape.
+
+**`predicate.observedClaims`**: `{id, kind, sessionId, eventId, value, verdict, reason?}`, in log
+order and then timeline order, each log's commits after its events, with `digests.observedClaims`,
+the SHA-256 over the JCS bytes of the array. `digests.observedClaims` is REQUIRED when
+`observedClaims` is present. `id` is the kind and a JSON Pointer into `evidence`:
+`file_written:/sessionLogs/<i>/events/<j>/paths/<k>`, `command_run:/sessionLogs/<i>/events/<j>` or
+`commit_produced:/sessionLogs/<i>/commits/<k>`. `value` is the repository path (`null` when
+unmapped), the command's class, or the commit as recorded. As in section 7.1, a `pass` carries no
+`reason`, and an `unverifiable` always does.
+
+**Subject.** After the 0.1 subject entries (section 9.1), one per log, in the order given:
+`{"name": "session-log:<sessionId>", "digest": {"sha256": "<sha256>"}}`.
+
+**Type.** A record with any of these is a DRAFT record (D.2), and `digests.evidence` covers
+`sessionLogs` and `pullRequestCommits`.
+
+#### D.17.4 Kinds and checks
+
+The verdict is `pass` or `unverifiable`, never `fail`. A log is a statement about the session, not
+about the pull request, so a claim the pull request does not hold does not contradict it: a file
+written and then deleted, or written outside the change, is ordinary, and so is a pull request file
+a shell command wrote, which no write tool shows. Where the log and the block differ is D.17.8's to
+say, as context and never as a verdict. Each claim is decided in this order, from the
+recorded evidence only:
+
+| `kind` | `value` | `pass` when | Otherwise |
+| --- | --- | --- | --- |
+| `commit_produced` | a commit | it is 40 hex and is `pullRequest.headSha`, or is in `pullRequestCommits` | 64 hex or another form: `commit_format_differs`. Not the head, and `pullRequestCommits` unread: its read status's reason (`source_unreadable:pull_request_commits`), or `evidence_field_unpopulated:pullRequestCommits` where it is absent. Read and not in it: `commit_not_in_pull_request` |
+| `file_written` | a repository path | the write completed and the path is a `files.entries` entry's `path` or `previousPath` | in this order: `write_not_completed`; `path_unmapped`; the file list's read status (`evidence_field_unpopulated:files` where there is none, as with no block); `file_list_truncated` where the list is incomplete; `path_not_in_pull_request` |
+| `command_run` | the command's class | never | `command_local_only` for a classified command, `command_unclassified` otherwise. A command run on the agent's machine has no counterpart in the record; CI's check runs are section 7.5's |
+
+New reasons, DRAFT (section 16): `commit_not_in_pull_request`, `commit_format_differs`,
+`path_not_in_pull_request`, `write_not_completed`, `path_unmapped`, `command_local_only` and
+`command_unclassified`. An observed claim also gives the section 16 reasons `file_list_truncated`,
+`source_unreadable:<kind>` and `evidence_field_unpopulated:<field>`.
+
+**What it shows.** The reference checker prints, after the verdict and as context (section 8.3), one
+line per session: `session <sessionId first 8> (<harness>): <n> observed claims; <p> in the pull
+request, <u> unverifiable (<reason>: <count>, ...)`, the reasons in code-unit order. It is never
+part of the title, the conclusion or the exit status.
+
+#### D.17.5 Re-running
+
+**Offline verify** recomputes `observedClaims` from the recorded `events` and `commits` and the
+recorded evidence, checks that each log was read by the rules the checker runs, and compares the
+claims and `digests.observedClaims` byte for byte; a difference names the member
+(`/predicate/observedClaims/<i>`). It does not re-read the log, which the record does not hold. The
+subject entries are recomputed as section 12 recomputes the others.
+
+**The online re-run** re-reads the sources, and needs the same log files, in the same order. The
+record's `rerun.online` names each `--session-log` file, by its path as given when that is relative
+and by its base name when it is absolute, and `--session-log-root <root>` without its value when a
+root was given: the record holds no absolute path. If a log's bytes differ from the recorded
+`sha256`, the re-run refuses and names the session. This is the one DRAFT record an online re-run
+is defined for here; a record with reader claims or advisories is still not re-run (D.8).
+
+#### D.17.6 What a record newly publishes
+
+Beyond section 14: session ids and their parents; harness, agent and model names; tool names and
+event ids; the repository paths the session's tools wrote; command classes and pattern ids; the
+commits a log names; and the pull request's commit ids. Never a prompt, a response, a command
+string, an absolute path or a hash.
+
+#### D.17.7 Rulings and the open question
+
+1. **Ruled (operator, 2026-12-18).** An observed claim is `pass` or `unverifiable`, never `fail`.
+   A log is the harness's own account of a session. A path written and not in the pull request (a
+   file written and then deleted) and a pull-request file no write tool wrote (a file a shell
+   command produced, such as a build output) are ordinary, so neither is a contradiction.
+2. **Ruled (operator, 2026-12-17).** Observed claims do not enter the verdict, `predicate.claims` or
+   `digests.claims`. The operator will revisit this with the session-log numbers.
+3. **Open.** Whether the spec names the log format's origin. As drafted, it describes the shape
+   only.
+
+#### D.17.8 Comparing a block with session logs
+
+This subsection is DRAFT. It adds no claim row, no reason and no verdict.
+
+**Why.** Where a report has a block and the pull request has session logs, the two can be compared:
+the block says what the change is, and the logs say what the session's tools did. Neither alone can
+show where they differ. A missing event is not proof that something did not happen: a file can
+change through a shell command, and a log can be partial. So the comparison is context under section
+8.3, never a claim row and never a verdict.
+
+**When.** Only with `--session-log`, and only when the block is `found` and at least one log has a
+supported adapter (D.17.2). Otherwise the member is absent: a report with no block, and logs whose
+harnesses have no adapter, give no comparison at all.
+
+**What is compared.** Only the recorded block, `evidence.files` and `evidence.sessionLogs`. A
+comparison never reads a file's content, a prompt or a command string: it reads the mapped
+repository paths of completed writes, command classes and commits as `sessionLogs` holds them. A
+**written path** is the `repoPath` of a completed write event (a write that did not complete, and an
+unmapped path, are not written paths). Two paths **name the same file** when they are equal, or are
+the `path` and `previousPath` of one `files.entries` entry: either path of a rename.
+
+**A file list not read in full.** When `evidence.files` is absent, unreadable or unpopulated, or its
+`complete` is `false`, the comparison says so with a `files_not_read` entry whose value is the reason
+D.17.4 gives an observed write for the same evidence: `evidence_field_unpopulated:files`,
+`source_unreadable:<source>`, `evidence_field_unpopulated:<field>` or `file_list_truncated`. No
+`written_not_declared` is written then, since a written path missing from a partial list may still be
+in the pull request. Renames are matched in the entries that were read, so with no entries a declared
+path names only itself. The rest of the comparison is made as without it. A file list read in part
+is never treated as the whole list, and a list not read is never treated as an empty one.
+
+| `kind` | `value` | Written when | `sessionIds` |
+| --- | --- | --- | --- |
+| `declared_not_written` | the declared path | a `filesChanged` path names no file that any written path names | every log an adapter read |
+| `written_not_declared` | the written path | the file list was read in full, and a written path is a `files.entries` entry's `path` or `previousPath` and names no file a `filesChanged` path names | the logs that wrote it |
+| `files_not_read` | the reason | the file list was not read in full (above) | every log an adapter read |
+| `tests_declared_no_test_command` | `null` | the block's `tests` has at least one entry whose `record` is `{"kind": "local"}`, and no log has a command event of class `test` | every log an adapter read |
+| `head_not_in_logs` | the block's `headCommit` | at least one log names a 40-hex commit, and none of the logs' 40-hex commits is the block's `headCommit` | every log an adapter read |
+
+A session id appears once in an entry's `sessionIds`, in the order the logs were given. A log of a
+harness with no adapter shows nothing, so it is in no entry's `sessionIds` (the operator's ruling,
+2026-12-18).
+
+A `tests` entry whose record is in CI (`junit`), or of any other kind but `local`, is checked against
+that record (section 7.5), not against the session: a test command the agent did or did not run on its
+own machine says nothing about it. So only a declared local run asks for a test command in the logs
+(the operator's ruling, 2026-12-18). `head_not_in_logs` is written whenever its condition holds,
+including when a commit was pushed after the session the logs record: the declared head is then in no
+log, which is what the entry says.
+
+Two things the lane measured on its own transcripts (2026-12-18) are ordinary, and the comparison
+shows them as they are. `declared_not_written` names every declared file a shell command wrote
+rather than a write tool, such as a bundle a `pnpm build` wrote. A file written and then deleted is a
+written path in no pull request, so it gives no `written_not_declared`.
+
+**The member.** `predicate.sourceComparison` is an array of `{kind, value, sessionIds}`, sorted by
+`kind` and then by `value` in code-unit order (`null` first), each kind and value once.
+`digests.sourceComparison` is the SHA-256 over the JCS bytes of the array (section 10), REQUIRED when
+the member is present. It is written after the verdict and never read by it. No entry enters
+`predicate.verdict`, `predicate.claims`, `digests.claims` or `observedClaims`, and an empty array
+means only that the comparison found no difference, never that the block is right.
+
+**What it shows.** The reference checker prints, after the verdict and after the D.17.4 session
+lines, as context (section 8.3), one line per entry, at most 20, then `and <n> more` when there are
+more. A `declared_not_written` entry reads `no write tool in the session logs wrote <path> (sessions
+<ids>)`, a `files_not_read` entry `the pull request's file list was not read in full (<reason>), so
+no written file was compared with it (sessions <ids>)`, and every other `block and session logs
+differ: <kind> <value> (sessions <ids>)`, with no value for `tests_declared_no_test_command`. `<ids>` is each session id's first 8 characters,
+separated by `, `. It is never part of the title, the conclusion or the exit status.
+
+**Re-running.** Offline verify recomputes `sourceComparison` from the recorded block, `files` and
+`sessionLogs`, and compares it and `digests.sourceComparison` byte for byte; a difference names the
+member (`/predicate/sourceComparison/<i>`, or `/predicate/sourceComparison` when it is present and
+should not be, or absent and should be). The online re-run (D.17.5) recomputes it with the rest.
+
+**What it newly publishes.** Nothing beyond D.17.6: the paths, the head commit and the session ids
+it names are already in the record.
 
 ## Survey 0.1: the settleability report
 

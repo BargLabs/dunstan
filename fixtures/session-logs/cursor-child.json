@@ -1,0 +1,32 @@
+{
+  "sessionId": "22222222-aaaa-4bbb-8ccc-000000000002",
+  "parentSessionId": "11111111-aaaa-4bbb-8ccc-000000000001",
+  "provider": { "harness": { "name": "cursor" } },
+  "timeline": [
+    {
+      "eventId": "b1",
+      "event": "preToolUse",
+      "ts": "2026-12-17T14:10:00Z",
+      "tool_name": "Edit",
+      "tool_use_id": "t1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/b.ts" }
+    },
+    {
+      "eventId": "b2",
+      "event": "postToolUse",
+      "ts": "2026-12-17T14:10:01Z",
+      "tool_name": "Edit",
+      "tool_use_id": "t1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/b.ts" }
+    },
+    {
+      "eventId": "b3",
+      "event": "preToolUse",
+      "ts": "2026-12-17T14:10:02Z",
+      "tool_name": "Write",
+      "tool_use_id": "t2",
+      "tool_input": { "file_path": "/home/dev/example-repo/docs/never.md" }
+    },
+    { "eventId": "b4", "event": "sessionEnd", "ts": "2026-12-17T14:10:03Z" }
+  ]
+}

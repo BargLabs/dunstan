@@ -1,0 +1,14 @@
+{
+  "sessionId": "5e5e5e5e-0000-4111-8222-333344445555",
+  "provider": { "harness": { "name": "cursor" } },
+  "timeline": [
+    {
+      "eventId": "r1",
+      "event": "postToolUse",
+      "ts": "2026-12-18T11:00:00Z",
+      "tool_name": "Write",
+      "tool_use_id": "w1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/new.ts" }
+    }
+  ]
+}

@@ -9,9 +9,12 @@
 // --report-file` on that text. `reportSource` is the caller's own name for where the report came
 // from, recorded as the report's locator (kind `api`).
 //
-// Response: {verdict, claimsTable, record, signature, rerun, id, expiresAt}. `record` is the signed
-// record's exact bytes (JCS, spec section 11) as a string; `signature` is the detached SSH signature
-// over them. Any failure is an HTTP error with no verdict and no record.
+// Response: {status: 'checked', verdict, claimsTable, record, signature, rerun, id, expiresAt}.
+// `record` is the signed record's exact bytes (JCS, spec section 11) as a string; `signature` is the
+// detached SSH signature over them. A pull request the installation's plan does not select is
+// answered {status: 'skipped', reason, signals, signalsRead}, with no verdict and no record
+// (docs/hosted.md, "Plans"). Any failure is an HTTP error with no verdict and no record; the Free
+// cap's refusal is 402 `allowance_exhausted`.
 
 import { renderRecord } from '../../src/cli/output.js';
 import {
@@ -39,6 +42,30 @@ import type { Env } from './env.js';
 import { installationToken } from './github-app.js';
 import { HttpError, json, readBody } from './http.js';
 import { hashApiKey, presentedKey } from './keys.js';
+import {
+  type Admission,
+  acquireLease,
+  admission,
+  billingMonth,
+  type EffectivePlan,
+  effectivePlan,
+  FREE_MONTHLY_LIMIT,
+  finalizeLedger,
+  type LedgerEntry,
+  ledgerRow,
+  liveLease,
+  nextToReconcile,
+  recordMergeState,
+  releaseLease,
+  upsertLedger,
+} from './meter.js';
+import {
+  type PullRequestFacts,
+  parseAgentAccounts,
+  readPullRequest,
+  type Selection,
+  selectPullRequest,
+} from './selection.js';
 import { keyFingerprint, parseOpenSshPrivateKey, signSsh } from './sshsig.js';
 import {
   expiresAt,
@@ -167,8 +194,19 @@ export async function authenticate(request: Request, env: Env, now: Date): Promi
   return grant;
 }
 
-// A key bound to one repository is refused for any other, before GitHub is asked about it.
-export function requireRepository(grant: KeyGrant, repository: string): void {
+// A key bound to one repository is refused for any other, before GitHub is asked about it. On a paid
+// plan the key works for every repository in the installation; on Free and during the trial it must
+// name its one repository, and an unbound key (one issued before plans, on an installation that went
+// back to Free) is refused with 402 until it has one. Its key row is left as it is.
+export function requireRepository(grant: KeyGrant, repository: string, plan: EffectivePlan): void {
+  if (plan === 'paid') return;
+  if ((plan === 'free' || plan === 'trial') && grant.repository === null) {
+    throw new HttpError(
+      402,
+      'repository_required_on_free',
+      'on the Free plan and the trial an API key works for one repository, and this key names none',
+    );
+  }
   if (!keyCoversRepository(grant.repository, repository)) {
     throw new HttpError(
       403,
@@ -198,19 +236,26 @@ export function rerunOf(file: string): Record<string, string> {
   };
 }
 
-async function runCheck(
+// The installation's way into one repository: the guarded transport and a token for that repository.
+interface Opened {
+  transport: GuardedTransport;
+  token: string;
+  installation: Installation;
+}
+
+// Mints an installation token for `repository`, which must belong to the installation's account.
+async function openRepository(
   env: Env,
   deps: Deps,
   installation: Installation,
-  request: CheckRequest,
-): Promise<DunstanRecord> {
-  const { repository, pullRequest: number } = request;
+  repository: string,
+  transport = new GuardedTransport(deps.network, deps.sleep),
+): Promise<Opened> {
   const [owner, name] = repository.split('/') as [string, string];
   // An installation token reads the installation's own account; another owner is not readable.
   if (owner.toLowerCase() !== installation.account.toLowerCase()) {
     throw new HttpError(404, 'not_readable', `the installation cannot read ${repository}`);
   }
-  const transport = new GuardedTransport(deps.network, deps.sleep);
   const token = await installationToken(
     transport,
     { appId: env.GITHUB_APP_ID, privateKey: env.GITHUB_APP_PRIVATE_KEY },
@@ -229,9 +274,19 @@ async function runCheck(
     }
     throw new HttpError(502, 'github_error', `GitHub answered ${token.status} for a token`);
   }
+  return { transport, token: token.token, installation };
+}
 
+async function runCheck(
+  env: Env,
+  deps: Deps,
+  opened: Opened,
+  request: CheckRequest,
+): Promise<DunstanRecord> {
+  const { repository, pullRequest: number } = request;
+  const { transport } = opened;
   const client = new GitHubClient({
-    token: token.token,
+    token: opened.token,
     fetch: transport.fetch,
     now: deps.now,
     sleep: transport.sleep,
@@ -281,37 +336,222 @@ function refused(transport: GuardedTransport): HttpError {
   return new HttpError(500, 'route_refused', `refused: ${transport.refused[0]}`);
 }
 
+// ---------------------------------------------------------------- selection and the Free cap
+
+// The pull request as selection and the meter see it. An `operator` installation (made before plans)
+// is not selected, and its check reads GitHub exactly as before: no read here, every source unread.
+async function selectionOf(
+  env: Env,
+  opened: Opened,
+  request: CheckRequest,
+  plan: EffectivePlan,
+): Promise<{ facts: PullRequestFacts | null; selection: Selection }> {
+  if (plan === 'operator') {
+    return { facts: null, selection: { signals: [], signalsRead: [], excluded: false } };
+  }
+  const read = await readPullRequest(
+    opened.transport,
+    opened.token,
+    request.repository,
+    request.pullRequest,
+  );
+  if (read.ok) {
+    return {
+      facts: read.facts,
+      selection: selectPullRequest(read.facts, parseAgentAccounts(env.AGENT_ACCOUNTS)),
+    };
+  }
+  const where = `${request.repository}#${request.pullRequest}`;
+  if (read.status === 404 || read.status === 403) {
+    throw new HttpError(read.status, 'not_readable', `the installation cannot read ${where}`);
+  }
+  // Selection is the service's to enforce: with no answer it neither checks nor skips.
+  throw new HttpError(
+    503,
+    'selection_unavailable',
+    `GitHub did not answer for ${where}; try again`,
+  );
+}
+
+function allowanceExhausted(counts: Admission, now: Date): HttpError {
+  return new HttpError(402, 'allowance_exhausted', 'hosted check not run: allowance exhausted', {
+    plan: 'free',
+    limit: FREE_MONTHLY_LIMIT,
+    used: counts.used,
+    held: counts.held,
+    billingMonth: billingMonth(now),
+  });
+}
+
+function checkInProgress(): HttpError {
+  return new HttpError(
+    409,
+    'check_in_progress',
+    'another check holds the last free slot or this pull request; try again shortly',
+  );
+}
+
+// Reads held pull requests' merge state from GitHub. True when a read
+// failed for want of an answer; a pull request GitHub says the installation cannot read (404, 403,
+// or a repository no longer in the installation) keeps its slot and is not a failure.
+async function reconcile(env: Env, deps: Deps, opened: Opened, now: Date): Promise<boolean> {
+  const { installation } = opened;
+  const held = await nextToReconcile(env.DB, installation.id, now);
+  const tokens = new Map<string, string | null>();
+  let failed = false;
+  for (const pr of held) {
+    let token = tokens.get(pr.repository);
+    if (token === undefined) {
+      try {
+        token = (await openRepository(env, deps, installation, pr.repository, opened.transport))
+          .token;
+      } catch (e) {
+        if (!(e instanceof HttpError) || e.status >= 500) failed = true;
+        token = null;
+      }
+      tokens.set(pr.repository, token);
+    }
+    if (token === null) continue;
+    const read = await readPullRequest(opened.transport, token, pr.repository, pr.pull_number);
+    if (!read.ok) {
+      if (read.status !== 404 && read.status !== 403) failed = true;
+      continue;
+    }
+    await recordMergeState(env.DB, installation.id, pr, read.facts.state, read.facts.mergedAt, now);
+  }
+  return failed;
+}
+
+// Admits a Free installation's check: a pull request that has had a claim checked
+// already holds, or held, its slot and runs again without another; any other takes a work lease, if
+// a slot is free, and gets its token back. Otherwise 402 when the month's allowance and held slots
+// account for all 20, 409 when work leases do, and 503 when held pull requests could not be read.
+async function admit(
+  env: Env,
+  deps: Deps,
+  opened: Opened,
+  repository: string,
+  pullNumber: number,
+): Promise<string | null> {
+  const db = env.DB;
+  const id = opened.installation.id;
+  const now = deps.now();
+  const existing = await ledgerRow(db, id, repository, pullNumber);
+  if (existing?.has_checked_claim === 1) return null;
+  const token = crypto.randomUUID();
+  const attempt = async (): Promise<boolean> => {
+    if (await acquireLease(db, id, repository, pullNumber, token, now)) return true;
+    if (await liveLease(db, id, repository, pullNumber, now)) throw checkInProgress();
+    return false;
+  };
+  if (await attempt()) return token;
+  let counts = await admission(db, id, now);
+  let failed = false;
+  if (counts.used < FREE_MONTHLY_LIMIT && counts.used + counts.held >= FREE_MONTHLY_LIMIT) {
+    failed = await reconcile(env, deps, opened, now);
+    if (await attempt()) return token;
+    counts = await admission(db, id, now);
+  }
+  if (counts.used + counts.held < FREE_MONTHLY_LIMIT) throw checkInProgress();
+  if (failed) {
+    throw new HttpError(
+      503,
+      'meter_reconciliation_unavailable',
+      'the allowance could not be counted because GitHub did not answer; try again',
+    );
+  }
+  throw allowanceExhausted(counts, now);
+}
+
+function skipped(reason: 'excluded' | 'no_selection_signal', selection: Selection): Response {
+  return json({
+    status: 'skipped',
+    reason,
+    signals: selection.signals,
+    signalsRead: selection.signalsRead,
+  });
+}
+
 export async function handleCheck(request: Request, env: Env, deps: Deps): Promise<Response> {
   const grant = await authenticate(request, env, deps.now());
   const { installation } = grant;
   const parsed = parseCheckRequest(await readBody(request, MAX_REQUEST_BYTES));
-  requireRepository(grant, parsed.repository);
-  const record = await runCheck(env, deps, installation, parsed);
+  const plan = effectivePlan(grant.plan, grant.trialEndsAt, deps.now());
+  requireRepository(grant, parsed.repository, plan);
+  const opened = await openRepository(env, deps, installation, parsed.repository);
 
-  const bytes = serializeRecord(record);
-  const signature = await signSsh(
-    utf8.encode(bytes),
-    parseOpenSshPrivateKey(env.RECORD_SIGNING_KEY),
-    SIGNATURE_NAMESPACE,
-  );
-  const id = sha256Hex(utf8.encode(bytes));
-  let expiry: string | null = null;
-  if (installation.retentionDays > 0) {
-    // Uninstalled while the check ran: nothing is stored, and nothing is returned.
-    if (!(await installationActive(env.DB, installation.id))) {
+  // Selection first: an excluded or unselected pull request gets no record, no ledger row and no
+  // slot, at the cap as below it, with 200 and no verdict.
+  const { facts, selection } = await selectionOf(env, opened, parsed, plan);
+  if (plan !== 'operator') {
+    if (selection.excluded) return skipped('excluded', selection);
+    if (selection.signals.length === 0) return skipped('no_selection_signal', selection);
+  }
+  const meterRepository = (facts?.repository ?? parsed.repository).toLowerCase();
+  const lease =
+    plan === 'free' ? await admit(env, deps, opened, meterRepository, parsed.pullRequest) : null;
+
+  let finalized = false;
+  try {
+    const record = await runCheck(env, deps, opened, parsed);
+    const bytes = serializeRecord(record);
+    const signature = await signSsh(
+      utf8.encode(bytes),
+      parseOpenSshPrivateKey(env.RECORD_SIGNING_KEY),
+      SIGNATURE_NAMESPACE,
+    );
+    const id = sha256Hex(utf8.encode(bytes));
+
+    // The ledger is written before the record is stored or returned.
+    const mergedAt = facts?.mergedAt ?? null;
+    const entry: LedgerEntry = {
+      installationId: installation.id,
+      repository: meterRepository,
+      pullNumber: parsed.pullRequest,
+      recordId: id,
+      hasCheckedClaim: record.predicate.claims.length > 0,
+      signals: selection.signals,
+      signalsRead: selection.signalsRead,
+      mergedAt,
+      closedUnmerged: facts?.state === 'closed' && mergedAt === null,
+    };
+    if (lease !== null) {
+      finalized = true;
+      if (!(await finalizeLedger(env.DB, entry, lease, deps.now()))) {
+        throw new HttpError(
+          503,
+          'check_lease_lost',
+          'the check took longer than its slot is held; try again',
+        );
+      }
+    } else if (!(await upsertLedger(env.DB, entry, deps.now()))) {
       throw new HttpError(403, 'installation_unavailable', 'the installation cannot be used');
     }
-    await putRecord(env.RECORDS, installation.id, { id, record: bytes, signature });
-    expiry = expiresAt(deps.now(), installation.retentionDays).toISOString();
+
+    let expiry: string | null = null;
+    if (installation.retentionDays > 0) {
+      // Uninstalled while the check ran: nothing is stored, and nothing is returned.
+      if (!(await installationActive(env.DB, installation.id))) {
+        throw new HttpError(403, 'installation_unavailable', 'the installation cannot be used');
+      }
+      await putRecord(env.RECORDS, installation.id, { id, record: bytes, signature });
+      expiry = expiresAt(deps.now(), installation.retentionDays).toISOString();
+    }
+    return json({
+      status: 'checked',
+      verdict: record.predicate.verdict,
+      // Every read is made with the installation's token. The table is the CLI's, unchanged.
+      claimsTable: renderRecord(record, { hasToken: true, caller: 'cli' }),
+      record: bytes,
+      signature,
+      rerun: rerunOf(recordFileName(parsed.repository, parsed.pullRequest)),
+      id: expiry === null ? null : id,
+      expiresAt: expiry,
+    });
+  } finally {
+    // A check that failed before its result entered the ledger gives its slot back.
+    if (lease !== null && !finalized) {
+      await releaseLease(env.DB, installation.id, meterRepository, parsed.pullRequest, lease);
+    }
   }
-  return json({
-    verdict: record.predicate.verdict,
-    // Every read is made with the installation's token. The table is the CLI's, unchanged.
-    claimsTable: renderRecord(record, { hasToken: true, caller: 'cli' }),
-    record: bytes,
-    signature,
-    rerun: rerunOf(recordFileName(parsed.repository, parsed.pullRequest)),
-    id: expiry === null ? null : id,
-    expiresAt: expiry,
-  });
 }

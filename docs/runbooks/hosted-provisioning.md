@@ -83,6 +83,18 @@ pnpm exec wrangler d1 execute dunstan-hosted --remote --config hosted/wrangler.t
   --command "SELECT name FROM pragma_table_info('api_keys')"
 ```
 
+Migration `0003_billing_plan.sql` adds `plan` and `billing_revision` to `installations`; every
+installation made before it is `operator` and keeps working as it did. Migration
+`0004_trial_free_cap.sql` adds `trial_ends_at` to `installations` and the tables `claim_meter_prs`
+(the usage ledger) and `free_cap_leases`. Apply 0004 before deploying the Worker that reads them.
+Signal A of the hosted selection reads the plain variable `AGENT_ACCOUNTS`, a JSON list of GitHub
+logins, if the operator sets one; unset, signal A is not read. Check that 0004 landed:
+
+```sh
+pnpm exec wrangler d1 execute dunstan-hosted --remote --config hosted/wrangler.toml \
+  --command "SELECT name FROM sqlite_master WHERE name IN ('claim_meter_prs', 'free_cap_leases')"
+```
+
 The list must end with `expires_at` and `repository`.
 
 ## 3. The GitHub App, from the committed manifest

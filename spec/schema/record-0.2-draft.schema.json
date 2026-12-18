@@ -8,11 +8,46 @@
   "additionalProperties": false,
   "properties": {
     "_type": { "$ref": "record-0.1.schema.json#/properties/_type" },
-    "subject": { "$ref": "record-0.1.schema.json#/properties/subject" },
+    "subject": {
+      "description": "The 0.1 subject (the head, then the block when one is found), then one entry per session log (D.17), in the order given.",
+      "type": "array",
+      "minItems": 1,
+      "prefixItems": [{ "$ref": "record-0.1.schema.json#/$defs/commitSubject" }]
+    },
     "predicateType": { "const": "https://barglabs.ai/dunstan/record/v0.2-draft" },
     "predicate": { "$ref": "#/$defs/predicate" }
   },
-  "allOf": [{ "$ref": "record-0.1.schema.json#/allOf/0" }],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "properties": { "block": { "properties": { "status": { "const": "found" } } } }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "subject": {
+            "minItems": 2,
+            "prefixItems": [
+              { "$ref": "record-0.1.schema.json#/$defs/commitSubject" },
+              { "$ref": "record-0.1.schema.json#/$defs/blockSubject" }
+            ],
+            "items": { "$ref": "#/$defs/sessionLogSubject" }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "subject": {
+            "prefixItems": [{ "$ref": "record-0.1.schema.json#/$defs/commitSubject" }],
+            "items": { "$ref": "#/$defs/sessionLogSubject" }
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "predicate": {
       "type": "object",
@@ -64,6 +99,16 @@
           "items": { "$ref": "#/$defs/readerClaim" }
         },
         "advisory": { "$ref": "#/$defs/advisory" },
+        "observedClaims": {
+          "description": "D.17: claims observed in the session logs evidence.sessionLogs holds, in log order and then timeline order, each checked against the record. They never enter the record's verdict or claims, and none is a fail.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/observedClaim" }
+        },
+        "sourceComparison": {
+          "description": "D.17.8: where a found block and the session logs differ, sorted by kind and then by value in code-unit order. Context only: no entry carries a verdict, and none enters the record's verdict, claims or observedClaims.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/sourceComparison" }
+        },
         "digests": {
           "type": "object",
           "required": ["claims", "evidence"],
@@ -72,7 +117,9 @@
             "claims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "evidence": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "readerClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
-            "advisory": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
+            "advisory": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "observedClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "sourceComparison": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
           }
         },
         "rerun": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/rerun" },
@@ -84,6 +131,19 @@
         },
         "advisory": {
           "properties": { "digests": { "required": ["advisory"] } }
+        },
+        "observedClaims": {
+          "properties": {
+            "digests": { "required": ["observedClaims"] },
+            "evidence": { "required": ["sessionLogs"] }
+          }
+        },
+        "sourceComparison": {
+          "properties": {
+            "digests": { "required": ["sourceComparison"] },
+            "evidence": { "required": ["sessionLogs"] },
+            "block": { "properties": { "status": { "const": "found" } } }
+          }
         }
       }
     },
@@ -118,6 +178,16 @@
           "description": "D.15: per distinct sarif record a DRAFT block's scans name, in order of first appearance, its candidate runs at the head, or why they could not be read.",
           "type": "array",
           "items": { "$ref": "#/$defs/scanRecordEvidence" }
+        },
+        "sessionLogs": {
+          "description": "D.17: one entry per session log the consumer gave, in the order given.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/sessionLog" }
+        },
+        "pullRequestCommits": {
+          "description": "D.17: the pull request's commits, read as the close rows read them, only when a session log names a 40-hex commit that is not the head.",
+          "$ref": "record-0.1.schema.json#/$defs/evidence/properties/closeEvents/properties/pullRequest"
         },
         "sources": {
           "type": "array",
@@ -371,6 +441,216 @@
       },
       "if": { "required": ["note"] },
       "then": { "properties": { "key": { "const": "Agent-Logs-Url" } } }
+    },
+    "sessionLogSubject": {
+      "description": "D.17: a session log the record read, by the SHA-256 of its bytes as read.",
+      "type": "object",
+      "required": ["name", "digest"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^session-log:.+$" },
+        "digest": {
+          "type": "object",
+          "required": ["sha256"],
+          "additionalProperties": false,
+          "properties": { "sha256": { "$ref": "record-0.1.schema.json#/$defs/sha256" } }
+        }
+      }
+    },
+    "sessionLog": {
+      "description": "D.17: one session log as the record keeps it: the tool events a rule read, never a prompt, a response, a command string, an absolute path or a hash value.",
+      "type": "object",
+      "required": [
+        "sessionId",
+        "parentSessionId",
+        "sha256",
+        "provider",
+        "adapter",
+        "rules",
+        "events",
+        "commits",
+        "counts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 },
+        "parentSessionId": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "sha256": {
+          "description": "SHA-256 over the log file's bytes as read.",
+          "$ref": "record-0.1.schema.json#/$defs/sha256"
+        },
+        "provider": {
+          "description": "Harness, agent and model names, as the log gives them.",
+          "type": "object",
+          "required": ["harness", "agent", "models"],
+          "additionalProperties": false,
+          "properties": {
+            "harness": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+            "agent": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+            "models": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "adapter": {
+          "description": "The rules' adapter for the log's harness, or null for a harness with none: then no event is read.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["name", "version"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "version": { "type": "string", "minLength": 1 }
+              }
+            }
+          ]
+        },
+        "rules": {
+          "description": "The extraction rules, by version and the SHA-256 over their JCS bytes (D.17.2).",
+          "type": "object",
+          "required": ["version", "sha256"],
+          "additionalProperties": false,
+          "properties": {
+            "version": { "type": "string", "minLength": 1, "maxLength": 100 },
+            "sha256": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
+          }
+        },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/sessionLogEvent" } },
+        "commits": {
+          "description": "Each affectedEntities gitCommit: 40 or 64 lowercase hex as given, null for any other form.",
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
+              { "type": "null" }
+            ]
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": [
+            "events",
+            "unmappedPaths",
+            "unclassifiedCommands",
+            "unsupportedEvents",
+            "notCompletedWrites"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "events": {
+              "description": "The log's events by name, every event counted, prose included.",
+              "type": "object",
+              "additionalProperties": { "type": "integer", "minimum": 1 }
+            },
+            "unmappedPaths": { "type": "integer", "minimum": 0 },
+            "unclassifiedCommands": { "type": "integer", "minimum": 0 },
+            "unsupportedEvents": { "type": "integer", "minimum": 0 },
+            "notCompletedWrites": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "sessionLogEvent": {
+      "description": "D.17: a tool event a rule read: a write, with the repository paths it wrote, or a shell command, with its class and the id of the pattern that matched, never the command.",
+      "type": "object",
+      "required": ["eventId", "event", "toolName", "toolUseId", "completed"],
+      "additionalProperties": false,
+      "properties": {
+        "eventId": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "event": { "enum": ["preToolUse", "postToolUse"] },
+        "toolName": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "toolUseId": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "class": { "enum": ["test", "build", "lint", "unclassified"] },
+        "pattern": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["repoPath", "hashGiven"],
+            "additionalProperties": false,
+            "properties": {
+              "repoPath": {
+                "oneOf": [
+                  { "$ref": "handback-block-0.1.schema.json#/$defs/repoPath" },
+                  { "type": "null" }
+                ]
+              },
+              "hashGiven": { "type": "boolean" }
+            }
+          }
+        },
+        "completed": { "type": "boolean" }
+      },
+      "oneOf": [
+        {
+          "required": ["paths"],
+          "not": { "anyOf": [{ "required": ["class"] }, { "required": ["pattern"] }] }
+        },
+        {
+          "required": ["class"],
+          "not": { "required": ["paths"] },
+          "if": { "properties": { "class": { "const": "unclassified" } } },
+          "then": { "not": { "required": ["pattern"] } },
+          "else": { "required": ["pattern"] }
+        }
+      ]
+    },
+    "observedClaim": {
+      "description": "D.17.4: a claim observed in a session log, and its check. pass or unverifiable, never fail.",
+      "type": "object",
+      "required": ["id", "kind", "sessionId", "eventId", "value", "verdict"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(?:file_written:/sessionLogs/[0-9]+/events/[0-9]+/paths/[0-9]+|command_run:/sessionLogs/[0-9]+/events/[0-9]+|commit_produced:/sessionLogs/[0-9]+/commits/[0-9]+)$"
+        },
+        "kind": { "enum": ["file_written", "command_run", "commit_produced"] },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "eventId": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "value": {
+          "description": "file_written: the repository path, or null for an unmapped one. command_run: the command's class. commit_produced: the commit as the log gives it, or null for a form that is not 40 or 64 hex.",
+          "oneOf": [{ "type": "string" }, { "type": "null" }]
+        },
+        "verdict": { "enum": ["pass", "unverifiable"] },
+        "reason": { "$ref": "#/$defs/observedReason" }
+      },
+      "if": { "properties": { "verdict": { "const": "pass" } } },
+      "then": { "not": { "required": ["reason"] } },
+      "else": { "required": ["reason"] }
+    },
+    "sourceComparison": {
+      "description": "D.17.8: one difference between a found block and the session logs. No verdict. value is the path for declared_not_written and written_not_declared, the reason the pull request's file list was not read in full for files_not_read, the block's head commit for head_not_in_logs, and null for tests_declared_no_test_command.",
+      "type": "object",
+      "required": ["kind", "value", "sessionIds"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "declared_not_written",
+            "written_not_declared",
+            "files_not_read",
+            "tests_declared_no_test_command",
+            "head_not_in_logs"
+          ]
+        },
+        "value": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] },
+        "sessionIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "if": { "properties": { "kind": { "const": "tests_declared_no_test_command" } } },
+      "then": { "properties": { "value": { "type": "null" } } },
+      "else": { "properties": { "value": { "type": "string" } } }
+    },
+    "observedReason": {
+      "description": "D.17.4: the DRAFT reasons of an observed claim, and the section 16 reasons it reuses.",
+      "type": "string",
+      "pattern": "^(?:commit_not_in_pull_request|commit_format_differs|path_not_in_pull_request|write_not_completed|path_unmapped|command_local_only|command_unclassified|file_list_truncated|evidence_field_unpopulated:[A-Za-z0-9_.]+|source_unreadable:(?:pull_request_files|pull_request_commits))$"
     },
     "handbackBlock": {
       "description": "D.15: a DRAFT block. Every 0.1 member as the 0.1 block schema has it, and scans. A checker reads it only when asked to; a 0.1 block with scans stays invalid.",

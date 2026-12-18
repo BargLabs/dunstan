@@ -1,0 +1,36 @@
+{
+  "sessionId": "session-write",
+  "parentSessionId": null,
+  "provider": {
+    "harness": { "name": "cursor", "version": "0.0.0" },
+    "agent": { "name": "example-agent" },
+    "models": [{ "name": "example-model" }]
+  },
+  "affectedEntities": [
+    { "gitCommit": "0123456789abcdef0123456789abcdef01234567" },
+    { "gitCommit": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+  ],
+  "events": [
+    {
+      "eventId": "e1",
+      "event": "preToolUse",
+      "ts": "2026-12-17T10:00:00Z",
+      "tool_name": "Write",
+      "tool_use_id": "t1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/a.ts" },
+      "path_hashes": { "/home/dev/example-repo/src/a.ts": null }
+    },
+    {
+      "eventId": "e2",
+      "event": "postToolUse",
+      "ts": "2026-12-17T10:00:01Z",
+      "tool_name": "Write",
+      "tool_use_id": "t1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/a.ts" },
+      "path_hashes": {
+        "/home/dev/example-repo/src/a.ts": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    { "eventId": "e3", "event": "sessionEnd", "ts": "2026-12-17T10:00:02Z" }
+  ]
+}

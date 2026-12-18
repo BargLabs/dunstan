@@ -1,0 +1,32 @@
+{
+  "sessionId": "session-unknown",
+  "provider": { "harness": { "name": "unknown-harness" } },
+  "affectedEntities": [{ "gitCommit": "0123456789abcdef0123456789abcdef01234567" }],
+  "events": [
+    {
+      "eventId": "e1",
+      "event": "preToolUse",
+      "ts": "2026-12-17T15:00:00Z",
+      "tool_name": "Write",
+      "tool_use_id": "t1",
+      "path_hashes": { "/home/dev/example-repo/src/a.ts": null }
+    },
+    {
+      "eventId": "e2",
+      "event": "postToolUse",
+      "ts": "2026-12-17T15:00:01Z",
+      "tool_name": "Write",
+      "tool_use_id": "t1",
+      "path_hashes": { "/home/dev/example-repo/src/a.ts": null }
+    },
+    {
+      "eventId": "e3",
+      "event": "preToolUse",
+      "ts": "2026-12-17T15:00:02Z",
+      "tool_name": "Shell",
+      "tool_use_id": "c1",
+      "tool_input": { "command": "npm test" }
+    },
+    { "eventId": "e4", "event": "sessionEnd", "ts": "2026-12-17T15:00:03Z" }
+  ]
+}
