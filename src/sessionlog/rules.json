@@ -1,0 +1,58 @@
+{
+  "version": "session-log-rules-0.1.0",
+  "toolEvents": { "pre": "preToolUse", "post": "postToolUse" },
+  "adapters": {
+    "cursor": {
+      "version": "0.1.0",
+      "writeTools": ["Write", "Edit"],
+      "shellTools": ["Shell", "Bash", "run_terminal_cmd"],
+      "pathFields": ["file_path", "path"]
+    },
+    "claude-code": {
+      "version": "0.1.0",
+      "writeTools": ["Write", "Edit", "MultiEdit", "NotebookEdit"],
+      "shellTools": ["Bash"],
+      "pathFields": ["file_path", "path", "notebook_path"]
+    }
+  },
+  "commandClasses": [
+    {
+      "class": "test",
+      "patterns": [
+        { "id": "test.package-manager", "pattern": "^(npm|pnpm|yarn|bun) (run )?test( |$)" },
+        { "id": "test.turbo", "pattern": "^pnpm turbo run test( |$)" },
+        {
+          "id": "test.js-runner",
+          "pattern": "^(npx |pnpm exec |pnpm |yarn )?(vitest|jest|mocha)( |$)"
+        },
+        { "id": "test.pytest", "pattern": "^(python3? -m )?pytest( |$)" },
+        { "id": "test.go", "pattern": "^go test( |$)" },
+        { "id": "test.cargo", "pattern": "^cargo (test|nextest)( |$)" }
+      ]
+    },
+    {
+      "class": "build",
+      "patterns": [
+        { "id": "build.package-manager", "pattern": "^(npm|pnpm|yarn|bun) (run )?build( |$)" },
+        { "id": "build.turbo", "pattern": "^pnpm turbo run build( |$)" },
+        { "id": "build.tsc", "pattern": "^(npx |pnpm exec )?tsc( |$)" },
+        { "id": "build.go", "pattern": "^go build( |$)" },
+        { "id": "build.cargo", "pattern": "^cargo build( |$)" }
+      ]
+    },
+    {
+      "class": "lint",
+      "patterns": [
+        { "id": "lint.package-manager", "pattern": "^(npm|pnpm|yarn|bun) (run )?lint( |$)" },
+        {
+          "id": "lint.biome-eslint",
+          "pattern": "^(npx |pnpm exec )?(biome (check|lint)|eslint)( |$)"
+        },
+        { "id": "lint.ruff", "pattern": "^ruff( check)?( |$)" },
+        { "id": "lint.clippy", "pattern": "^cargo clippy( |$)" },
+        { "id": "lint.go-vet", "pattern": "^go vet( |$)" },
+        { "id": "lint.golangci", "pattern": "^golangci-lint( |$)" }
+      ]
+    }
+  ]
+}

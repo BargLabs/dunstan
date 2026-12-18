@@ -40,6 +40,9 @@ export const GITLAB_DRAFT_PREDICATE_TYPE = 'https://barglabs.ai/dunstan/record/v
 
 export const BLOCK_SUBJECT_NAME = 'handback-block';
 
+// DRAFT 0.2.0 (D.17): a session log's subject entry is named `session-log:<sessionId>`.
+export const SESSION_LOG_SUBJECT_PREFIX = 'session-log:';
+
 // Namespace for `ssh-keygen -Y sign -n` over a record's JCS bytes.
 export const SIGNATURE_NAMESPACE = 'dunstan-record';
 

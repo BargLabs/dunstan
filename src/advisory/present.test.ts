@@ -170,14 +170,17 @@ const FIGURES_LINE =
 // evidence member `testPaths` (D.14, 2026-11-18), then the DRAFT block, its `scans`, the evidence
 // member `scanRecords`, and the claim reason `scan_tool_not_in_record` (D.15, 2026-11-24), then the
 // advisory's cited workflow-run coverage (D.11, 2026-11-29), then the evidence member `trailers` and
-// its `trailer` (D.16, 2026-12-11). And the 0.1 record schema gained each test-record run's optional
-// `skipped` (spec 0.1.14); no other schema changed.
+// its `trailer` (D.16, 2026-12-11), then the evidence members `sessionLogs` and
+// `pullRequestCommits`, the predicate member `observedClaims` with its digest, and a subject entry
+// per session log (D.17, 2026-12-18), then the predicate member `sourceComparison` with its digest
+// (D.17.8, 2026-12-18; `files_not_read` by the operator's ruling the same day). And the 0.1 record
+// schema gained each test-record run's optional `skipped` (spec 0.1.14); no other schema changed.
 const SCHEMA_SHA256: Record<string, string> = {
   'handback-block-0.1.schema.json':
     'f61ddacb345dc9d0529fec2d0e4d2742b9bc6c7f3b7887795f097a9671eab8ff',
   'record-0.1.schema.json': 'be4cee1c1fd827a519fc97aa555bb95665d8a7994f52789a67b5939f66aba1d6',
   'record-0.2-draft.schema.json':
-    '44d78e0e7cc2fce55ceca588dcda54a81c418c0ca3688656ccc4442d2f73b290',
+    '7a33ceaf815122cdcc5578eca345b7fe7211c94d32d62887d8a6ae2fea3b1254',
   'record-gitlab-0.1.schema.json':
     '4e2214e5bb096d968bce886df4d47905a760d3dac5fb83c44c402da886469f95',
   'survey-0.1.schema.json': 'ecf312cf268c6928156bd9986fb95ee1f47c3236394f0e97e144be503298fa3c',

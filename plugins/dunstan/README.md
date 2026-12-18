@@ -25,7 +25,7 @@ handback covers what the issue asked for: an accurate report of the wrong work p
 
 ## What it runs, reads and sends
 
-The plugin starts the MCP server with `npx -y dunstan@0.1.27 mcp`, which downloads the `dunstan`
+The plugin starts the MCP server with `npx -y dunstan@0.1.28 mcp`, which downloads the `dunstan`
 package at that exact version from the npm registry. The package is one self-contained file with no
 dependencies. The server runs on your machine and reads GitHub's API directly from it: the pull
 request, its files, commits, check runs, workflow runs and artifacts, deployments, and the issues the
@@ -33,6 +33,36 @@ block references. For a GitLab merge request it reads the same evidence from the
 check names, with the optional GitLab token, which it never sends to GitHub; nor the GitHub token to
 GitLab. Every request is a read. Nothing is written to either forge or the repository, and nothing is
 sent to Barg Labs.
+
+## Changes in 0.1.28
+
+Session-log claims, stages 1 to 2b (#204, #205 and the comparison below). Every part is DRAFT
+(spec DRAFT 0.2.0, D.17), command line only (no MCP tool option, Action input or hosted read), and
+outside the verdict: a record's verdict, claim rows and `digests.claims` are the same with or
+without a session log, and a record written without `--session-log` is byte for byte what 0.1.27
+writes, apart from the version.
+
+- **The extractor experiment (stage 1, #204).** `experiments/session-log-2026-12/` reads a coding
+  agent's session log, a timeline of harness hook events, by fixed rules with no model, network or
+  clock, and proposes what the session's tools wrote, ran and committed. It writes no record and is
+  not in the package.
+- **`dunstan check --session-log <file>` and `--session-log-root <abs path>` (stage 2a, #205).**
+  Each log (one per session) is read by the rules `session-log-rules-0.1.0`, named by their digest,
+  and kept in a DRAFT record as `evidence.sessionLogs`: the tool events a rule read, with paths
+  mapped to the repository under the root you give, command classes and pattern ids; never a
+  prompt, a response, a command string, an absolute path or a hash. The record gains observed
+  claims (`file_written`, `command_run`, `commit_produced`), each `pass` or `unverifiable`, never
+  `fail`, printed after the verdict as one line per session.
+- **The block compared with the session logs (stage 2b, spec D.17.8).** With `--session-log` and a
+  found block, the record gains `sourceComparison`: a declared file no write tool in the logs wrote,
+  a written pull request file the block did not declare, a pull request file list not read in full,
+  a declared local test run with no test command in any log, and a declared head no log names.
+  Printed after the session lines as context, at most 20 lines; a missing event is not proof that
+  something did not happen (a build can write a declared file), so none is a claim or a verdict.
+  `dunstan verify` recomputes it.
+
+Also since 0.1.27, outside this package: the hosted tier's trial now carries on as Free, with 20
+changes a month and a selection of which pull requests get a record (#202, `docs/hosted.md`).
 
 ## Changes in 0.1.27
 

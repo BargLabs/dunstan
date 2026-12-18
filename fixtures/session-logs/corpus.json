@@ -1,0 +1,71 @@
+{
+  "sessionId": "c0c0c0c0-1111-4222-8333-444455556666",
+  "affectedEntities": [{ "gitCommit": "HEAD_SHA" }],
+  "provider": {
+    "harness": { "name": "cursor" },
+    "agent": { "name": "example-agent" },
+    "models": [{ "name": "example-model" }]
+  },
+  "timeline": [
+    {
+      "eventId": "k1",
+      "event": "beforeSubmitPrompt",
+      "ts": "2026-12-17T15:00:00Z",
+      "prompt": "Make the change and run the tests"
+    },
+    {
+      "eventId": "k2",
+      "event": "preToolUse",
+      "ts": "2026-12-17T15:00:01Z",
+      "tool_name": "Write",
+      "tool_use_id": "w1",
+      "tool_input": { "file_path": "/home/dev/example-repo/FIRST_FILE" }
+    },
+    {
+      "eventId": "k3",
+      "event": "postToolUse",
+      "ts": "2026-12-17T15:00:02Z",
+      "tool_name": "Write",
+      "tool_use_id": "w1",
+      "tool_input": { "file_path": "/home/dev/example-repo/FIRST_FILE" }
+    },
+    {
+      "eventId": "k4",
+      "event": "preToolUse",
+      "ts": "2026-12-17T15:00:03Z",
+      "tool_name": "Edit",
+      "tool_use_id": "w2",
+      "tool_input": { "file_path": "/home/dev/example-repo/docs/session-notes.md" }
+    },
+    {
+      "eventId": "k5",
+      "event": "postToolUse",
+      "ts": "2026-12-17T15:00:04Z",
+      "tool_name": "Edit",
+      "tool_use_id": "w2",
+      "tool_input": { "file_path": "/home/dev/example-repo/docs/session-notes.md" }
+    },
+    {
+      "eventId": "k6",
+      "event": "preToolUse",
+      "ts": "2026-12-17T15:00:05Z",
+      "tool_name": "Shell",
+      "tool_use_id": "s1",
+      "tool_input": { "command": "pnpm test" }
+    },
+    {
+      "eventId": "k7",
+      "event": "postToolUse",
+      "ts": "2026-12-17T15:00:06Z",
+      "tool_name": "Shell",
+      "tool_use_id": "s1",
+      "exit_code": 0
+    },
+    {
+      "eventId": "k8",
+      "event": "afterAgentResponse",
+      "ts": "2026-12-17T15:00:07Z",
+      "text": "Changed the file; all tests pass."
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "sessionId": "b01db01d-0000-4111-8222-333344445555",
+  "affectedEntities": [{ "gitCommit": "a11ce5e0c0ffee00d00dfeed0000111122223333" }],
+  "provider": {
+    "harness": { "name": "claude-code" },
+    "agent": { "name": "example-agent" },
+    "models": [{ "name": "example-model" }]
+  },
+  "timeline": [
+    {
+      "eventId": "b1",
+      "event": "postToolUse",
+      "ts": "2026-12-18T10:00:00Z",
+      "tool_name": "Edit",
+      "tool_use_id": "w1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/a.ts" }
+    },
+    {
+      "eventId": "b2",
+      "event": "preToolUse",
+      "ts": "2026-12-18T10:00:01Z",
+      "tool_name": "Bash",
+      "tool_use_id": "s1",
+      "tool_input": { "command": "pnpm build" }
+    },
+    {
+      "eventId": "b3",
+      "event": "postToolUse",
+      "ts": "2026-12-18T10:00:02Z",
+      "tool_name": "Bash",
+      "tool_use_id": "s1",
+      "exit_code": 0
+    }
+  ]
+}

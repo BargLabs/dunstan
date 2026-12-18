@@ -20,9 +20,10 @@ import {
 const spec = readFileSync(new URL('../../spec/claim-format.md', import.meta.url), 'utf8');
 
 // The reason and verdict columns of section 16's table, with `<...>` placeholders as `*`.
+// The 0.1 table only: it ends where the DRAFT reasons (D.17.4), which no claim row gives, begin.
 function sectionSixteen(): { reason: string; verdict: string }[] {
   const start = spec.indexOf('## 16. Reason codes');
-  const end = spec.indexOf('\n## ', start + 1);
+  const end = spec.indexOf('\n**DRAFT reasons.**', start + 1);
   return spec
     .slice(start, end)
     .split('\n')

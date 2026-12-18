@@ -52,28 +52,41 @@ export async function renameInstallation(db: Database, id: number, account: stri
 }
 
 // What an API key (by its hash) grants: its installation, unless that is being deleted; when the key
-// stops working (null: never); and the one repository it works for (null: every repository in the
-// installation). Whether it has expired is the caller's to decide, by the Worker's clock.
+// stops working (null: never); the one repository it works for (null: every repository in the
+// installation); and the installation's plan and trial end (migrations 0003 and 0004). Whether it
+// has expired, and what the plan means now, are the caller's to decide, by the Worker's clock.
 export interface KeyGrant {
   installation: Installation;
   expiresAt: Date | null;
   repository: string | null;
+  plan: string;
+  trialEndsAt: string | null;
 }
 
 export async function installationForKey(db: Database, keyHash: string): Promise<KeyGrant | null> {
   const row = await db
     .prepare(
-      'SELECT i.id, i.account, i.retention_days, i.deleting, k.expires_at, k.repository ' +
+      'SELECT i.id, i.account, i.retention_days, i.deleting, i.plan, i.trial_ends_at, ' +
+        'k.expires_at, k.repository ' +
         'FROM api_keys k JOIN installations i ON i.id = k.installation_id ' +
         'WHERE k.key_hash = ? AND i.deleting = 0',
     )
     .bind(keyHash)
-    .first<InstallationRow & { expires_at: string | null; repository: string | null }>();
+    .first<
+      InstallationRow & {
+        plan: string;
+        trial_ends_at: string | null;
+        expires_at: string | null;
+        repository: string | null;
+      }
+    >();
   if (row === null) return null;
   return {
     installation: { id: row.id, account: row.account, retentionDays: row.retention_days },
     expiresAt: row.expires_at === null ? null : new Date(row.expires_at),
     repository: row.repository,
+    plan: row.plan,
+    trialEndsAt: row.trial_ends_at,
   };
 }
 
@@ -167,13 +180,15 @@ async function deleteObjects(
 
 // ---------------------------------------------------------------- deletion
 
-// Deletes an installation's keys at once, then its records, then the installation. If the record
-// deletion fails part-way the installation stays marked `deleting` (no key works and nothing new is
-// stored for it) and the next sweep finishes the job.
+// Deletes an installation's keys, claim meter ledger and work leases at once, then its records, then
+// the installation. If the record deletion fails part-way the installation stays marked `deleting`
+// (no key works and nothing new is stored for it) and the next sweep finishes the job.
 export async function deleteInstallation(env: Env, installationId: number): Promise<number> {
   await env.DB.batch([
     env.DB.prepare('UPDATE installations SET deleting = 1 WHERE id = ?').bind(installationId),
     env.DB.prepare('DELETE FROM api_keys WHERE installation_id = ?').bind(installationId),
+    env.DB.prepare('DELETE FROM claim_meter_prs WHERE installation_id = ?').bind(installationId),
+    env.DB.prepare('DELETE FROM free_cap_leases WHERE installation_id = ?').bind(installationId),
   ]);
   const records = await deleteObjects(env.RECORDS, recordPrefix(installationId));
   await env.DB.prepare('DELETE FROM installations WHERE id = ?').bind(installationId).run();

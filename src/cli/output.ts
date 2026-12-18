@@ -9,7 +9,13 @@ import type { GitHubClient } from '../evidence/http.js';
 import type { EvidenceReaders } from '../pipeline/check-pull-request.js';
 import type { DunstanRecord } from '../record/build.js';
 import { type RemedyContext, remedyFor, scanRemedyFor } from '../remedy/remedies.js';
-import { contextFlags, contextText, trailerContextLines } from './context.js';
+import {
+  contextFlags,
+  contextText,
+  sessionLogContextLines,
+  sourceComparisonContextLines,
+  trailerContextLines,
+} from './context.js';
 import { VERDICT_LIMITS } from './limits.js';
 
 export interface CliIo {
@@ -191,6 +197,16 @@ export function renderRecord(record: DunstanRecord, context: RemedyContext): str
       '',
       'commit trailers (context, not part of the verdict):',
       ...trailers.map((t) => `  ${t}`),
+    );
+  }
+  // DRAFT D.17: what each session log shows, after the verdict and never part of it; then (D.17.8)
+  // where the block and the logs differ.
+  const sessions = [...sessionLogContextLines(record), ...sourceComparisonContextLines(record)];
+  if (sessions.length > 0) {
+    lines.push(
+      '',
+      'session logs (context, not part of the verdict):',
+      ...sessions.map((s) => `  ${s}`),
     );
   }
   return `${lines.join('\n')}\n`;

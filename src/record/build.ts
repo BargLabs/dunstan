@@ -10,12 +10,22 @@ import {
 import type { ProposedClaim } from '../advisory/extract.js';
 import type { WorkflowRunCoverage } from '../advisory/workflow-runs.js';
 import { runChecks, verdictClaims } from '../check/index.js';
-import type { Block, Claim, Evidence, Verdict } from '../check/types.js';
+import type {
+  Block,
+  Claim,
+  Evidence,
+  ObservedClaim,
+  SessionLogEntry,
+  SourceComparison,
+  Verdict,
+} from '../check/types.js';
 import {
   type ReaderClaim,
   type ReaderClaimInput,
   readReaderClaim,
 } from '../retrieval/reader-claims.js';
+import { sourceComparison, sourceComparisonDigest } from '../sessionlog/compare.js';
+import { observedClaims, observedClaimsDigest } from '../sessionlog/observed.js';
 import {
   BLOCK_SUBJECT_NAME,
   DRAFT_BLOCK_VERSION,
@@ -24,6 +34,7 @@ import {
   GITLAB_PREDICATE_TYPE,
   GITLAB_SPEC_VERSION,
   PREDICATE_TYPE,
+  SESSION_LOG_SUBJECT_PREFIX,
   SPEC_VERSION,
   STATEMENT_TYPE,
 } from '../spec/constants.js';
@@ -96,7 +107,19 @@ export interface Predicate {
   readerClaims?: ReaderClaim[];
   // DRAFT 0.2.0 only. Advisories never enter `verdict` or `claims`.
   advisory?: AdvisorySection;
-  digests: { claims: string; evidence: string; readerClaims?: string; advisory?: string };
+  // DRAFT 0.2.0 only (D.17). Claims observed in session logs never enter `verdict` or `claims`.
+  observedClaims?: ObservedClaim[];
+  // DRAFT 0.2.0 only (D.17.8). Where a found block and the session logs differ: context, never a
+  // verdict, and never part of `verdict`, `claims` or `observedClaims`.
+  sourceComparison?: SourceComparison[];
+  digests: {
+    claims: string;
+    evidence: string;
+    readerClaims?: string;
+    advisory?: string;
+    observedClaims?: string;
+    sourceComparison?: string;
+  };
   rerun: { offline: string; online: string };
   assurance: Assurance;
 }
@@ -154,7 +177,13 @@ export function claimsFor(block: RecordBlock, evidence: Evidence, repository: st
   return block.status === 'found' ? runChecks(block.value, evidence, repository) : [];
 }
 
-export function statementSubjects(block: RecordBlock, subject: RecordSubject): StatementSubject[] {
+// The head, the block when one is found, and (DRAFT 0.2.0, D.17) each session log, in the order
+// given, by the SHA-256 of its bytes as read.
+export function statementSubjects(
+  block: RecordBlock,
+  subject: RecordSubject,
+  sessionLogs?: readonly SessionLogEntry[],
+): StatementSubject[] {
   const subjects: StatementSubject[] = [
     {
       name: `git+https://${subject.forge?.host ?? 'github.com'}/${subject.repository}@${subject.headSha}`,
@@ -164,11 +193,25 @@ export function statementSubjects(block: RecordBlock, subject: RecordSubject): S
   if (block.status === 'found') {
     subjects.push({ name: BLOCK_SUBJECT_NAME, digest: { sha256: block.sha256 } });
   }
+  for (const log of sessionLogs ?? []) {
+    subjects.push({
+      name: `${SESSION_LOG_SUBJECT_PREFIX}${log.sessionId}`,
+      digest: { sha256: log.sha256 },
+    });
+  }
   return subjects;
 }
 
-export function rerunCommands(recordFile: string): { offline: string; online: string } {
-  return { offline: `dunstan verify ${recordFile}`, online: `dunstan rerun ${recordFile}` };
+// `online` names the re-run's further arguments, when the check had any (DRAFT 0.2.0, D.17: the
+// session logs and whether a root was given).
+export function rerunCommands(
+  recordFile: string,
+  onlineArgs: readonly string[] = [],
+): { offline: string; online: string } {
+  return {
+    offline: `dunstan verify ${recordFile}`,
+    online: ['dunstan rerun', recordFile, ...onlineArgs].join(' '),
+  };
 }
 
 export interface BuildInput {
@@ -226,7 +269,7 @@ export function buildRecord(input: BuildInput): DunstanRecord {
         );
   const record: DunstanRecord = {
     _type: STATEMENT_TYPE,
-    subject: statementSubjects(block, subject),
+    subject: statementSubjects(block, subject, evidence.sessionLogs),
     predicateType: PREDICATE_TYPE,
     predicate: {
       spec: SPEC_VERSION,
@@ -247,16 +290,19 @@ export function buildRecord(input: BuildInput): DunstanRecord {
   };
   // A DRAFT block (D.15) and the scan records it names are DRAFT 0.2.0.
   const scans = isDraftBlock(block) || evidence.scanRecords !== undefined;
-  // A baseline (D.13), test paths (D.14) and commit trailers (D.16) are DRAFT 0.2.0 evidence.
+  // A baseline (D.13), test paths (D.14), commit trailers (D.16) and session logs with the commits
+  // their observed claims read (D.17) are DRAFT 0.2.0 evidence.
   const draftEvidence =
     evidence.baseline !== undefined ||
     evidence.testPaths !== undefined ||
-    evidence.trailers !== undefined;
+    evidence.trailers !== undefined ||
+    evidence.sessionLogs !== undefined ||
+    evidence.pullRequestCommits !== undefined;
   if (input.forge !== undefined) {
     // The GitLab profile carries no reader claims, advisories, baseline or scans in this draft.
     if (readerClaims !== undefined || advisory !== undefined || draftEvidence || scans) {
       throw new Error(
-        'a GitLab record carries no reader claims, advisories, baseline, test paths, trailers or scans in this draft',
+        'a GitLab record carries no reader claims, advisories, baseline, test paths, trailers, session logs or scans in this draft',
       );
     }
     record.predicateType = GITLAB_PREDICATE_TYPE;
@@ -275,6 +321,19 @@ export function buildRecord(input: BuildInput): DunstanRecord {
   if (advisory !== undefined) {
     record.predicate.advisory = advisory;
     record.predicate.digests.advisory = advisoryDigest(advisory);
+  }
+  // D.17: computed from the evidence after the verdict, and never read by it.
+  if (evidence.sessionLogs !== undefined) {
+    const observed = observedClaims(evidence);
+    record.predicate.observedClaims = observed;
+    record.predicate.digests.observedClaims = observedClaimsDigest(observed);
+  }
+  // D.17.8: the found block compared with the session logs, as context. Computed after the verdict,
+  // and never read by it.
+  const compared = sourceComparison(block.status === 'found' ? block.value : null, evidence);
+  if (compared !== undefined) {
+    record.predicate.sourceComparison = compared;
+    record.predicate.digests.sourceComparison = sourceComparisonDigest(compared);
   }
   return record;
 }

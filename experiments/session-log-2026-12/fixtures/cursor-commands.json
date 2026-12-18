@@ -1,0 +1,87 @@
+{
+  "sessionId": "session-commands",
+  "provider": { "harness": { "name": "cursor" } },
+  "events": [
+    {
+      "eventId": "e1",
+      "event": "preToolUse",
+      "ts": "2026-12-17T12:00:00Z",
+      "tool_name": "Shell",
+      "tool_use_id": "c1",
+      "tool_input": { "command": "npm test" }
+    },
+    {
+      "eventId": "e2",
+      "event": "postToolUse",
+      "ts": "2026-12-17T12:00:01Z",
+      "tool_name": "Shell",
+      "tool_use_id": "c1",
+      "exit_code": 0,
+      "tool_output": "all tests pass"
+    },
+    {
+      "eventId": "e3",
+      "event": "preToolUse",
+      "ts": "2026-12-17T12:00:02Z",
+      "tool_name": "Bash",
+      "tool_use_id": "c2",
+      "tool_input": { "command": "pnpm test" }
+    },
+    {
+      "eventId": "e4",
+      "event": "postToolUse",
+      "ts": "2026-12-17T12:00:03Z",
+      "tool_name": "Bash",
+      "tool_use_id": "c2",
+      "tool_output": "exit code 1"
+    },
+    {
+      "eventId": "e5",
+      "event": "preToolUse",
+      "ts": "2026-12-17T12:00:04Z",
+      "tool_name": "run_terminal_cmd",
+      "tool_use_id": "c3",
+      "tool_input": { "command": "pytest -q" }
+    },
+    {
+      "eventId": "e6",
+      "event": "preToolUse",
+      "ts": "2026-12-17T12:00:05Z",
+      "tool_name": "Shell",
+      "tool_use_id": "c4",
+      "tool_input": { "command": "go test ./..." }
+    },
+    {
+      "eventId": "e7",
+      "event": "postToolUse",
+      "ts": "2026-12-17T12:00:06Z",
+      "tool_name": "Shell",
+      "tool_use_id": "c4",
+      "exit_code": "0"
+    },
+    {
+      "eventId": "e8",
+      "event": "preToolUse",
+      "ts": "2026-12-17T12:00:07Z",
+      "tool_name": "Shell",
+      "tool_use_id": "c5",
+      "tool_input": { "command": "echo tests pass" }
+    },
+    {
+      "eventId": "e9",
+      "event": "postToolUse",
+      "ts": "2026-12-17T12:00:08Z",
+      "tool_name": "Shell",
+      "tool_use_id": "c5",
+      "exit_code": 0
+    },
+    {
+      "eventId": "e10",
+      "event": "preToolUse",
+      "ts": "2026-12-17T12:00:09Z",
+      "tool_name": "Shell",
+      "tool_use_id": "c6",
+      "tool_input": { "command": ["npm", "test"] }
+    }
+  ]
+}

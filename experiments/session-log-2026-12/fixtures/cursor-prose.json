@@ -1,0 +1,18 @@
+{
+  "sessionId": "session-prose",
+  "provider": { "harness": { "name": "cursor" } },
+  "events": [
+    {
+      "eventId": "e1",
+      "event": "beforeSubmitPrompt",
+      "ts": "2026-12-17T13:00:00Z",
+      "prompt": "I changed src/a.ts and all tests pass"
+    },
+    {
+      "eventId": "e2",
+      "event": "afterAgentResponse",
+      "ts": "2026-12-17T13:00:01Z",
+      "text": "I changed src/a.ts and all tests pass"
+    }
+  ]
+}

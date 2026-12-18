@@ -19,7 +19,7 @@ import {
   type WorkflowJobSummary,
   type WorkflowRunCoverage,
 } from '../advisory/workflow-runs.js';
-import type { Evidence } from '../check/types.js';
+import type { Evidence, SessionLogEntry } from '../check/types.js';
 import {
   PullRequestMoved,
   type PullRequestRead,
@@ -44,6 +44,7 @@ import {
   recordBlock,
   rerunCommands,
 } from '../record/build.js';
+import { sessionLogNeedsCommits } from '../sessionlog/observed.js';
 import { extractHandbackBlock } from '../spec/extract.js';
 import { sha256Hex } from '../spec/jcs.js';
 
@@ -146,6 +147,11 @@ export interface CheckPullRequestInput {
   // Also read the pull request's commit message bodies and record the trailers D.16 keeps (DRAFT
   // 0.2.0). Off by default; `dunstan check --trailers` only. Context: never a claim or a verdict.
   trailers?: boolean;
+  // Session logs the consumer gave, already read by the extractor (DRAFT 0.2.0, D.17), in the order
+  // given, and the arguments the record's online re-run command names for them. Recorded as
+  // evidence; their observed claims never change the verdict or the claims. `dunstan check
+  // --session-log` only.
+  sessionLogs?: { entries: readonly SessionLogEntry[]; rerunArgs: readonly string[] };
   // Read a DRAFT block (`"dunstan": "0.2-draft"`, DRAFT 0.2.0, D.15), whose `scans` are compared
   // with the SARIF files CI published. Off by default: a DRAFT block is then invalid, as before.
   draftBlocks?: boolean;
@@ -182,9 +188,16 @@ async function checkAt(input: CheckPullRequestInput, pr: PullRequestRead): Promi
     excludedCheckRunIds: [...(input.excludedCheckRunIds ?? []), ...ownRuns],
     ...(input.baseTests === true ? { baseTests: true } : {}),
     ...(input.trailers === true ? { trailers: true } : {}),
+    ...(input.sessionLogs !== undefined &&
+    sessionLogNeedsCommits(input.sessionLogs.entries, pr.evidence.headSha)
+      ? { pullRequestCommits: true }
+      : {}),
   });
   if (input.testPaths !== undefined && input.testPaths.length > 0 && found !== null) {
     evidence.testPaths = { patterns: [...input.testPaths] };
+  }
+  if (input.sessionLogs !== undefined) {
+    evidence.sessionLogs = input.sessionLogs.entries.map((e) => structuredClone(e));
   }
   // After the evidence, which decides which paths need asking. The answers go to the advisory
   // section, never into the evidence.
@@ -209,7 +222,7 @@ async function checkAt(input: CheckPullRequestInput, pr: PullRequestRead): Promi
     block,
     repository,
     evidence,
-    rerun: rerunCommands(input.recordFile),
+    rerun: rerunCommands(input.recordFile, input.sessionLogs?.rerunArgs ?? []),
     ...(input.assurance === undefined ? {} : { assurance: input.assurance }),
     ...(proposed === undefined
       ? {}

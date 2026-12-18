@@ -341,7 +341,90 @@ export interface Evidence {
   // DRAFT 0.2.0 only (D.16): the commits' declared trailers, read only when the consumer asks.
   // Never evidence for a claim row: no row reads them.
   trailers?: TrailersEvidence;
+  // DRAFT 0.2.0 only (D.17): one entry per session log the consumer gave, in the order given. Only
+  // the tool events a rule read, never a prompt, a response, a command string, an absolute path or
+  // a hash value. No claim row reads it; observed claims are recomputed from it.
+  sessionLogs?: SessionLogEntry[];
+  // DRAFT 0.2.0 only (D.17): the pull request's commits, read as the close rows read them, only
+  // when a session log names a 40-hex commit that is not the head.
+  pullRequestCommits?: CloseBaseEvidence;
   sources: Source[];
+}
+
+// DRAFT 0.2.0 only (D.17): a session log, as the record keeps it.
+export type CommandClass = 'test' | 'build' | 'lint' | 'unclassified';
+
+export interface SessionLogPath {
+  // The path relative to the repository root, or null for a path the root does not map.
+  repoPath: string | null;
+  // Whether the log gave a hash for the path. The hash itself is never recorded.
+  hashGiven: boolean;
+}
+
+export interface SessionLogEvent {
+  eventId: string | null;
+  event: 'preToolUse' | 'postToolUse';
+  toolName: string | null;
+  toolUseId: string | null;
+  // A shell event: the command's class and the id of the pattern that matched it, never the command.
+  class?: CommandClass;
+  pattern?: string;
+  // A write event: the paths it wrote.
+  paths?: SessionLogPath[];
+  // A write: the event is its postToolUse. A shell command: a postToolUse of its id exists.
+  completed: boolean;
+}
+
+export interface SessionLogEntry {
+  sessionId: string;
+  parentSessionId: string | null;
+  // SHA-256 over the log file's bytes as read.
+  sha256: string;
+  // Harness, agent and model names, as the log gives them.
+  provider: { harness: string | null; agent: string | null; models: string[] };
+  adapter: { name: string; version: string } | null;
+  rules: { version: string; sha256: string };
+  events: SessionLogEvent[];
+  // Each affectedEntities gitCommit: 40 or 64 lowercase hex as given, null for any other form.
+  commits: (string | null)[];
+  counts: {
+    events: Record<string, number>;
+    unmappedPaths: number;
+    unclassifiedCommands: number;
+    unsupportedEvents: number;
+    notCompletedWrites: number;
+  };
+}
+
+export type ObservedKind = 'file_written' | 'command_run' | 'commit_produced';
+
+// DRAFT 0.2.0 only (D.17): a claim observed in a session log. Never `fail`, and never part of the
+// record's verdict or its claim rows.
+export interface ObservedClaim {
+  id: string;
+  kind: ObservedKind;
+  sessionId: string;
+  eventId: string | null;
+  value: string | null;
+  verdict: 'pass' | 'unverifiable';
+  reason?: string;
+}
+
+export type SourceComparisonKind =
+  | 'declared_not_written'
+  | 'written_not_declared'
+  | 'files_not_read'
+  | 'tests_declared_no_test_command'
+  | 'head_not_in_logs';
+
+// DRAFT 0.2.0 only (D.17.8): where a found block and the session logs differ. Context, never a
+// verdict: no entry enters the record's verdict, its claim rows or its observed claims.
+export interface SourceComparison {
+  kind: SourceComparisonKind;
+  // The path, the reason for files_not_read, the block's head commit, or null for
+  // tests_declared_no_test_command.
+  value: string | null;
+  sessionIds: string[];
 }
 
 export type CheckName = 'head' | 'scope' | 'reference' | 'count' | 'time';

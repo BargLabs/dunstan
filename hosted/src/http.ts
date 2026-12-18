@@ -2,11 +2,14 @@
 
 import { concat } from './encoding.js';
 
+// `details` are further members of the error object, for an error a caller acts on (the Free cap's
+// counts); never a verdict.
 export class HttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly details: Record<string, string | number> = {},
   ) {
     super(message);
     this.name = 'HttpError';
@@ -21,7 +24,7 @@ export function json(body: unknown, status = 200): Response {
 }
 
 export function errorResponse(e: HttpError): Response {
-  return json({ error: { code: e.code, message: e.message } }, e.status);
+  return json({ error: { code: e.code, message: e.message, ...e.details } }, e.status);
 }
 
 // The request body as text, refusing more than `limit` bytes as soon as it is past them.

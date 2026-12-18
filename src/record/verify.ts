@@ -8,6 +8,9 @@ import { differsAccuracyFor, precisionFor } from '../advisory/precision.js';
 import { verdictClaims } from '../check/index.js';
 import type { Evidence } from '../check/types.js';
 import { checkReaderClaim } from '../retrieval/reader-claims.js';
+import { sourceComparison, sourceComparisonDigest } from '../sessionlog/compare.js';
+import { RULES_ID } from '../sessionlog/extract.js';
+import { observedClaims, observedClaimsDigest } from '../sessionlog/observed.js';
 import {
   DRAFT_PREDICATE_TYPE,
   GITLAB_DRAFT_PREDICATE_TYPE,
@@ -112,7 +115,11 @@ export function verifyRecord(value: unknown): VerifyResult {
   differ('/predicate/subject/pullRequest', p.subject.pullRequest, pr.number);
   differ('/predicate/subject/headSha', p.subject.headSha, pr.headSha);
   differ('/predicate/subject/mergeSha', p.subject.mergeSha, pr.mergeSha);
-  differ('/subject', record.subject, statementSubjects(p.block, p.subject));
+  differ(
+    '/subject',
+    record.subject,
+    statementSubjects(p.block, p.subject, draft ? evidence.sessionLogs : undefined),
+  );
 
   const claims = claimsFor(p.block, evidence, p.subject.repository);
   if (!same(p.claims, claims)) {
@@ -207,6 +214,52 @@ export function verifyRecord(value: unknown): VerifyResult {
       });
     }
     differ('/predicate/digests/advisory', p.digests.advisory, advisoryDigest(a));
+  }
+
+  // DRAFT 0.2.0 (D.17.5): the observed claims are recomputed from the recorded session-log events
+  // and the recorded evidence, never from the log, which the record does not hold. Each log must
+  // have been read by the rules this checker runs.
+  if (draft && (evidence.sessionLogs !== undefined || p.observedClaims !== undefined)) {
+    (evidence.sessionLogs ?? []).forEach((log, i) => {
+      differ(`/predicate/evidence/sessionLogs/${i}/rules`, log.rules, RULES_ID);
+    });
+    const recomputed = evidence.sessionLogs === undefined ? undefined : observedClaims(evidence);
+    const recorded = p.observedClaims;
+    if (recorded === undefined || recomputed === undefined) {
+      differ('/predicate/observedClaims', recorded ?? null, recomputed ?? null);
+    } else {
+      for (let i = 0; i < Math.max(recorded.length, recomputed.length); i++) {
+        differ(`/predicate/observedClaims/${i}`, recorded[i] ?? null, recomputed[i] ?? null);
+      }
+      differ(
+        '/predicate/digests/observedClaims',
+        p.digests.observedClaims ?? null,
+        observedClaimsDigest(recorded),
+      );
+    }
+  }
+
+  // DRAFT 0.2.0 (D.17.8): the comparison of the block with the session logs is recomputed from the
+  // recorded block, `evidence.files` and `evidence.sessionLogs`. Present exactly when the block is
+  // found and a log was read by a supported adapter.
+  if (draft && (evidence.sessionLogs !== undefined || p.sourceComparison !== undefined)) {
+    const recomputed = sourceComparison(
+      p.block.status === 'found' ? p.block.value : null,
+      evidence,
+    );
+    const recorded = p.sourceComparison;
+    if (recorded === undefined || recomputed === undefined) {
+      differ('/predicate/sourceComparison', recorded ?? null, recomputed ?? null);
+    } else {
+      for (let i = 0; i < Math.max(recorded.length, recomputed.length); i++) {
+        differ(`/predicate/sourceComparison/${i}`, recorded[i] ?? null, recomputed[i] ?? null);
+      }
+      differ(
+        '/predicate/digests/sourceComparison',
+        p.digests.sourceComparison ?? null,
+        sourceComparisonDigest(recorded),
+      );
+    }
   }
 
   return { ok: problems.length === 0, problems, record };

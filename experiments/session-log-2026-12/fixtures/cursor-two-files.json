@@ -1,0 +1,22 @@
+{
+  "sessionId": "session-two-files",
+  "provider": { "harness": { "name": "cursor" } },
+  "events": [
+    {
+      "eventId": "e1",
+      "event": "postToolUse",
+      "ts": "2026-12-17T16:00:00Z",
+      "tool_name": "Write",
+      "tool_use_id": "w1",
+      "path_hashes": { "/home/dev/example-repo/src/a.ts": null }
+    },
+    {
+      "eventId": "e2",
+      "event": "postToolUse",
+      "ts": "2026-12-17T16:00:01Z",
+      "tool_name": "Edit",
+      "tool_use_id": "w2",
+      "tool_input": { "file_path": "/home/dev/example-repo/docs/c.md" }
+    }
+  ]
+}

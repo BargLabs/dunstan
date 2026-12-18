@@ -1,0 +1,15 @@
+{
+  "sessionId": "0a0a0a0a-0000-4111-8222-333344445555",
+  "affectedEntities": [{ "gitCommit": "b0b0b0b0c0ffee00d00dfeed0000111122223333" }],
+  "provider": { "harness": { "name": "example-unknown-harness" } },
+  "timeline": [
+    {
+      "eventId": "u1",
+      "event": "postToolUse",
+      "ts": "2026-12-18T12:00:00Z",
+      "tool_name": "Write",
+      "tool_use_id": "w1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/a.ts" }
+    }
+  ]
+}

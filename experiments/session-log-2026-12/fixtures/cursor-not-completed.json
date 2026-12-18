@@ -1,0 +1,16 @@
+{
+  "sessionId": "session-not-completed",
+  "provider": { "harness": { "name": "cursor" } },
+  "events": [
+    {
+      "eventId": "e1",
+      "event": "preToolUse",
+      "ts": "2026-12-17T11:00:00Z",
+      "tool_name": "Write",
+      "tool_use_id": "t1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/b.ts" },
+      "path_hashes": { "/home/dev/example-repo/src/b.ts": null }
+    },
+    { "eventId": "e2", "event": "sessionEnd", "ts": "2026-12-17T11:00:05Z" }
+  ]
+}

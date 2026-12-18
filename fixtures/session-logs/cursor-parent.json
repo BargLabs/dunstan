@@ -1,0 +1,23 @@
+{
+  "sessionId": "11111111-aaaa-4bbb-8ccc-000000000001",
+  "parentSessionId": null,
+  "provider": { "harness": { "name": "cursor" } },
+  "timeline": [
+    {
+      "eventId": "a1",
+      "event": "preToolUse",
+      "ts": "2026-12-17T14:00:00Z",
+      "tool_name": "Write",
+      "tool_use_id": "t1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/a.ts" }
+    },
+    {
+      "eventId": "a2",
+      "event": "postToolUse",
+      "ts": "2026-12-17T14:00:01Z",
+      "tool_name": "Write",
+      "tool_use_id": "t1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/a.ts" }
+    }
+  ]
+}

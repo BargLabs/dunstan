@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import type { SessionLogEntry } from '../check/types.js';
 import { GitHubClient, GitLabClient } from '../evidence/http.js';
 import {
   atOnePullRequest,
@@ -20,11 +21,14 @@ import {
 } from '../record/build.js';
 import { checkerIdentity } from '../record/checker.js';
 import { isGitlabRecord } from '../record/verify.js';
+import { sessionLogNeedsCommits } from '../sessionlog/observed.js';
+import { DRAFT_PREDICATE_TYPE } from '../spec/constants.js';
 import { escapePointerToken, type JsonValue, parseStrictJson } from '../spec/json.js';
 import { withoutSources } from '../spec/record.js';
-import { validateGitlabRecord, validateRecord } from '../spec/schema.js';
+import { validateDraftRecord, validateGitlabRecord, validateRecord } from '../spec/schema.js';
 import { parseCheckRunIds } from './check.js';
 import { type CliIo, exitFor, renderRecord, UsageError } from './output.js';
+import { type SessionLogsOption, sessionLogsOption } from './session-logs.js';
 
 // JSON Pointers to every leaf at which `a` and `b` differ.
 export function diffPointers(a: unknown, b: unknown, pointer = ''): string[] {
@@ -45,6 +49,58 @@ export function diffPointers(a: unknown, b: unknown, pointer = ''): string[] {
   return JSON.stringify(a) === JSON.stringify(b) ? [] : [pointer === '' ? '/' : pointer];
 }
 
+// A DRAFT record that holds session logs (D.17.5): the one DRAFT record this command re-runs. Any
+// other DRAFT record is refused, as before, by the 0.1 schema.
+function sessionLogRecord(value: unknown): boolean {
+  if (value === null || typeof value !== 'object') return false;
+  const record = value as { predicateType?: unknown; predicate?: { evidence?: unknown } };
+  const evidence = record.predicate?.evidence;
+  return (
+    record.predicateType === DRAFT_PREDICATE_TYPE &&
+    evidence !== null &&
+    typeof evidence === 'object' &&
+    Array.isArray((evidence as { sessionLogs?: unknown }).sessionLogs)
+  );
+}
+
+// D.17.5: the re-run needs the same log files, in the order the record holds them, each with the
+// bytes the record's sha256 names; a log whose bytes differ is refused, naming its session. A record
+// without session logs takes none. Reader claims and advisories are read from a report or a reader
+// the record does not hold, so a record with them is not re-run.
+function rerunSessionLogs(
+  old: DunstanRecord['predicate'],
+  files: string[] | undefined,
+  root: string | undefined,
+): SessionLogsOption | undefined {
+  const recorded = old.evidence.sessionLogs;
+  if (recorded === undefined) {
+    if (files !== undefined || root !== undefined) {
+      throw new UsageError('the record holds no session logs: rerun it without --session-log');
+    }
+    return undefined;
+  }
+  if (old.readerClaims !== undefined || old.advisory !== undefined) {
+    throw new UsageError(
+      'a DRAFT record with reader claims or advisories is not re-run online (spec D.8)',
+    );
+  }
+  const given = sessionLogsOption(files, root);
+  if (given === undefined || given.entries.length !== recorded.length) {
+    throw new UsageError(
+      `the record holds ${recorded.length} session log(s): give each with --session-log, in the order its rerun.online names them`,
+    );
+  }
+  given.entries.forEach((entry, i) => {
+    const want = recorded[i] as SessionLogEntry;
+    if (entry.sha256 !== want.sha256) {
+      throw new UsageError(
+        `--session-log ${given.files[i]}: its bytes differ from those the record holds for session ${want.sessionId} (sha256 ${want.sha256})`,
+      );
+    }
+  });
+  return given;
+}
+
 function defaultOut(path: string): string {
   return path.endsWith('.json') ? `${path.slice(0, -5)}.rerun.json` : `${path}.rerun.json`;
 }
@@ -54,7 +110,12 @@ export async function rerun(args: string[], io: CliIo): Promise<number> {
     args,
     strict: true,
     allowPositionals: true,
-    options: { out: { type: 'string' }, 'exclude-check-run': { type: 'string', multiple: true } },
+    options: {
+      out: { type: 'string' },
+      'exclude-check-run': { type: 'string', multiple: true },
+      'session-log': { type: 'string', multiple: true },
+      'session-log-root': { type: 'string' },
+    },
   });
   if (positionals.length !== 1) throw new UsageError('dunstan rerun <record.json> [--out <path>]');
   const path = positionals[0] as string;
@@ -63,10 +124,15 @@ export async function rerun(args: string[], io: CliIo): Promise<number> {
     throw new UsageError('rerun never overwrites the record it re-runs');
 
   const value = parseStrictJson(readFileSync(path, 'utf8'));
-  // A GitLab record (GitLab profile 0.1) validates against its own schema; every other
-  // record against 0.1's, as before.
+  // A GitLab record (GitLab profile 0.1) validates against its own schema; a DRAFT record with
+  // session logs (D.17.5) against the DRAFT schema; every other record against 0.1's, as before.
   const gitlab = isGitlabRecord(value);
-  const errors = gitlab ? validateGitlabRecord(value) : validateRecord(value);
+  const withLogs = sessionLogRecord(value);
+  const errors = gitlab
+    ? validateGitlabRecord(value)
+    : withLogs
+      ? validateDraftRecord(value)
+      : validateRecord(value);
   if (errors.length > 0) {
     throw new UsageError(
       `${path} is not a valid record: ${errors[0]?.pointer} ${errors[0]?.message}`,
@@ -77,6 +143,7 @@ export async function rerun(args: string[], io: CliIo): Promise<number> {
   if (gitlab && values['exclude-check-run'] !== undefined) {
     throw new UsageError('a GitLab record is re-run without --exclude-check-run');
   }
+  const sessionLogs = rerunSessionLogs(old, values['session-log'], values['session-log-root']);
 
   const warn = (message: string) => io.err(`dunstan: ${message}\n`);
   const fetchOption = io.fetch === undefined ? {} : { fetch: io.fetch };
@@ -112,15 +179,26 @@ export async function rerun(args: string[], io: CliIo): Promise<number> {
         pullRequest: pr,
         block: old.block.status === 'found' ? old.block.value : null,
         excludedCheckRunIds: excluded,
+        // A DRAFT record with session logs re-reads the DRAFT evidence it holds, as it was asked for.
+        ...(old.evidence.baseline === undefined ? {} : { baseTests: true }),
+        ...(old.evidence.trailers === undefined ? {} : { trailers: true }),
+        ...(sessionLogs !== undefined &&
+        sessionLogNeedsCommits(sessionLogs.entries, pr.evidence.headSha)
+          ? { pullRequestCommits: true }
+          : {}),
       }),
   );
+  if (old.evidence.testPaths !== undefined) {
+    evidence.testPaths = { patterns: [...old.evidence.testPaths.patterns] };
+  }
+  if (sessionLogs !== undefined) evidence.sessionLogs = sessionLogs.entries;
   const record = buildRecord({
     checker: checkerIdentity(io.artifact),
     report: old.report,
     block: old.block,
     repository: old.subject.repository,
     evidence,
-    rerun: rerunCommands(basename(out)),
+    rerun: rerunCommands(basename(out), sessionLogs?.rerunArgs ?? []),
     ...(forge === undefined ? {} : { forge }),
   });
 
