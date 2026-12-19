@@ -1,8 +1,9 @@
 // Builds the hosted Worker into two ES modules, the way scripts/build.mjs builds the CLI and Action:
 //
 //   hosted/dist/checker.mjs   the hosted checker: hosted/src/, the checker core it imports
-//                             unchanged, the two schemas from spec/schema/ inlined, and Ajv's
-//                             standalone validators for them (hosted/build/standalone.ts)
+//                             unchanged, the schemas of SCHEMA_FILES from spec/schema/ inlined,
+//                             and Ajv's standalone validators for the two 0.1 schemas
+//                             (hosted/build/standalone.ts)
 //   hosted/dist/worker.mjs    the module wrangler deploys: createWorker() given checker.mjs's SHA-256
 //
 // A hosted record's checker.digest, and GET /v0.1/health, is that SHA-256: of the artifact that ran.
@@ -19,7 +20,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, type Plugin } from 'esbuild';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const SCHEMA_FILES = ['handback-block-0.1.schema.json', 'record-0.1.schema.json'];
+// A check with session logs (DRAFT 0.2.0, D.17) writes a DRAFT record, so its schema is inlined too.
+export const SCHEMA_FILES = [
+  'handback-block-0.1.schema.json',
+  'record-0.1.schema.json',
+  'record-0.2-draft.schema.json',
+];
 
 // As in scripts/build.mjs: src/spec/schema-files.ts becomes the schema files' text.
 function inlineSchemas(): Plugin {

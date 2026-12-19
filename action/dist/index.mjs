@@ -8074,7 +8074,7 @@ function isWellFormedUtf16(text) {
 }
 function parseStrictJson(text) {
   let pos = 0;
-  const fail2 = (message) => {
+  const fail3 = (message) => {
     throw new JsonReadError("invalid_json", `${message} at offset ${pos}`);
   };
   const skipWhitespace = () => {
@@ -8088,14 +8088,14 @@ function parseStrictJson(text) {
     pos++;
     let out = "";
     while (true) {
-      if (pos >= text.length) fail2("unterminated string");
+      if (pos >= text.length) fail3("unterminated string");
       const c = text[pos];
       const unit = c.charCodeAt(0);
       if (c === '"') {
         pos++;
         break;
       }
-      if (unit < 32) fail2("unescaped control character in string");
+      if (unit < 32) fail3("unescaped control character in string");
       if (c !== "\\") {
         out += c;
         pos++;
@@ -8130,24 +8130,24 @@ function parseStrictJson(text) {
           break;
         case "u": {
           const hex = text.slice(pos, pos + 4);
-          if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail2("bad \\u escape");
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail3("bad \\u escape");
           out += String.fromCharCode(Number.parseInt(hex, 16));
           pos += 4;
           break;
         }
         default:
           pos -= 2;
-          fail2("bad escape");
+          fail3("bad escape");
       }
     }
-    if (!isWellFormedUtf16(out)) fail2("string contains a lone surrogate");
+    if (!isWellFormedUtf16(out)) fail3("string contains a lone surrogate");
     return out;
   };
   const readValue = (pointer, depth) => {
     skipWhitespace();
     const c = text[pos];
     if (c === "{" || c === "[") {
-      if (depth + 1 > MAX_BLOCK_DEPTH) fail2(`nesting deeper than ${MAX_BLOCK_DEPTH}`);
+      if (depth + 1 > MAX_BLOCK_DEPTH) fail3(`nesting deeper than ${MAX_BLOCK_DEPTH}`);
       return c === "{" ? readObject(pointer, depth + 1) : readArray(pointer, depth + 1);
     }
     if (c === '"') return readString();
@@ -8165,10 +8165,10 @@ function parseStrictJson(text) {
     }
     NUMBER.lastIndex = pos;
     const match = NUMBER.exec(text);
-    if (match === null) return fail2("unexpected character");
+    if (match === null) return fail3("unexpected character");
     pos += match[0].length;
     const n = Number(match[0]);
-    if (!Number.isFinite(n)) fail2("number outside the IEEE 754 double range");
+    if (!Number.isFinite(n)) fail3("number outside the IEEE 754 double range");
     return n;
   };
   const readArray = (pointer, depth) => {
@@ -8187,7 +8187,7 @@ function parseStrictJson(text) {
       if (c === "]") return out;
       if (c !== ",") {
         pos--;
-        fail2("expected ',' or ']'");
+        fail3("expected ',' or ']'");
       }
     }
   };
@@ -8202,7 +8202,7 @@ function parseStrictJson(text) {
     }
     while (true) {
       skipWhitespace();
-      if (text[pos] !== '"') fail2("expected a member name");
+      if (text[pos] !== '"') fail3("expected a member name");
       const key = readString();
       const memberPointer = `${pointer}/${escapePointerToken(key)}`;
       if (seen.has(key)) {
@@ -8214,7 +8214,7 @@ function parseStrictJson(text) {
       }
       seen.add(key);
       skipWhitespace();
-      if (text[pos] !== ":") fail2("expected ':'");
+      if (text[pos] !== ":") fail3("expected ':'");
       pos++;
       entries.push([key, readValue(memberPointer, depth)]);
       skipWhitespace();
@@ -8223,13 +8223,13 @@ function parseStrictJson(text) {
       if (c === "}") return Object.fromEntries(entries);
       if (c !== ",") {
         pos--;
-        fail2("expected ',' or '}'");
+        fail3("expected ',' or '}'");
       }
     }
   };
   const value = readValue("", 0);
   skipWhitespace();
-  if (pos !== text.length) fail2("unexpected content after the JSON value");
+  if (pos !== text.length) fail3("unexpected content after the JSON value");
   return value;
 }
 
@@ -8813,7 +8813,7 @@ function scanJunit(xml) {
   let failed = 0;
   let tagStart = 0;
   let root;
-  const fail2 = (message) => {
+  const fail3 = (message) => {
     throw new JunitError(`${message} at offset ${pos}`);
   };
   const checkText = (text, start) => {
@@ -8821,14 +8821,14 @@ function scanJunit(xml) {
       ENTITY.lastIndex = i;
       if (!ENTITY.test(text)) {
         pos = start + i;
-        fail2("bad entity reference");
+        fail3("bad entity reference");
       }
     }
   };
   const readName = () => {
     NAME.lastIndex = pos;
     const match = NAME.exec(xml);
-    if (match === null) return fail2("expected a name");
+    if (match === null) return fail3("expected a name");
     pos += match[0].length;
     return match[0];
   };
@@ -8838,8 +8838,8 @@ function scanJunit(xml) {
   const open = (name) => {
     if (stack.length === 0) {
       roots++;
-      if (roots > 1) fail2("more than one root element");
-      if (name !== "testsuites" && name !== "testsuite") fail2(`root element is <${name}>`);
+      if (roots > 1) fail3("more than one root element");
+      if (name !== "testsuites" && name !== "testsuite") fail3(`root element is <${name}>`);
       root = {
         name,
         start: tagStart,
@@ -8859,7 +8859,7 @@ function scanJunit(xml) {
   };
   const close = (name) => {
     const frame = stack.pop();
-    if (frame === void 0 || frame.name !== name) fail2(`unbalanced </${name}>`);
+    if (frame === void 0 || frame.name !== name) fail3(`unbalanced </${name}>`);
     const testcase = frame?.testcase;
     if (testcase?.skipped === true) skipped++;
     else if (testcase !== void 0) {
@@ -8875,32 +8875,32 @@ function scanJunit(xml) {
     const lt = xml.indexOf("<", pos);
     const textEnd = lt === -1 ? xml.length : lt;
     const text = xml.slice(pos, textEnd);
-    if (stack.length === 0 && text.trim() !== "") fail2("text outside the root element");
+    if (stack.length === 0 && text.trim() !== "") fail3("text outside the root element");
     checkText(text, pos);
-    if (text.includes("]]>")) fail2("']]>' in text");
+    if (text.includes("]]>")) fail3("']]>' in text");
     pos = textEnd;
     if (lt === -1) break;
     tagStart = pos;
     if (xml.startsWith("<!--", pos)) {
       const end = xml.indexOf("-->", pos + 4);
-      if (end === -1) fail2("unterminated comment");
+      if (end === -1) fail3("unterminated comment");
       pos = end + 3;
     } else if (xml.startsWith("<![CDATA[", pos)) {
-      if (stack.length === 0) fail2("CDATA outside the root element");
+      if (stack.length === 0) fail3("CDATA outside the root element");
       const end = xml.indexOf("]]>", pos + 9);
-      if (end === -1) fail2("unterminated CDATA section");
+      if (end === -1) fail3("unterminated CDATA section");
       pos = end + 3;
     } else if (xml.startsWith("<!", pos)) {
-      fail2("DOCTYPE and other declarations are refused");
+      fail3("DOCTYPE and other declarations are refused");
     } else if (xml.startsWith("<?", pos)) {
       const end = xml.indexOf("?>", pos + 2);
-      if (end === -1) fail2("unterminated processing instruction");
+      if (end === -1) fail3("unterminated processing instruction");
       pos = end + 2;
     } else if (xml.startsWith("</", pos)) {
       pos += 2;
       const name = readName();
       skipSpace();
-      if (xml[pos] !== ">") fail2("expected '>'");
+      if (xml[pos] !== ">") fail3("expected '>'");
       pos++;
       close(name);
     } else {
@@ -8921,27 +8921,27 @@ function scanJunit(xml) {
           open(name);
           break;
         }
-        if (pos === before) fail2("expected whitespace before an attribute");
+        if (pos === before) fail3("expected whitespace before an attribute");
         const attr = readName();
-        if (seen.has(attr)) fail2(`duplicate attribute ${attr}`);
+        if (seen.has(attr)) fail3(`duplicate attribute ${attr}`);
         seen.add(attr);
         skipSpace();
-        if (xml[pos] !== "=") fail2("expected '='");
+        if (xml[pos] !== "=") fail3("expected '='");
         pos++;
         skipSpace();
         const quote = xml[pos];
-        if (quote !== '"' && quote !== "'") fail2("unquoted attribute value");
+        if (quote !== '"' && quote !== "'") fail3("unquoted attribute value");
         const end = xml.indexOf(quote, pos + 1);
-        if (end === -1) fail2("unterminated attribute value");
+        if (end === -1) fail3("unterminated attribute value");
         const value = xml.slice(pos + 1, end);
-        if (value.includes("<")) fail2("'<' in an attribute value");
+        if (value.includes("<")) fail3("'<' in an attribute value");
         checkText(value, pos + 1);
         pos = end + 1;
       }
     }
   }
-  if (stack.length > 0) fail2(`unclosed <${stack.at(-1)?.name}>`);
-  if (roots === 0 || root === void 0) return fail2("no root element");
+  if (stack.length > 0) fail3(`unclosed <${stack.at(-1)?.name}>`);
+  if (roots === 0 || root === void 0) return fail3("no root element");
   return { executed, skipped, failed, root };
 }
 
@@ -10154,7 +10154,7 @@ function mapDeployment(item) {
 async function readDeployments(client, repository, pr, deployedAt) {
   const environment = deployedAt.environment;
   const env = encodeURIComponent(environment);
-  const fail2 = (source) => ({
+  const fail3 = (source) => ({
     environment,
     ...unreadable(source)
   });
@@ -10166,7 +10166,7 @@ async function readDeployments(client, repository, pr, deployedAt) {
     arr,
     mapDeployment
   );
-  if (ofHead === null) return fail2("deployments");
+  if (ofHead === null) return fail3("deployments");
   for (const d of ofHead) candidates.set(d.id, d);
   if (pr.merged && pr.mergedAt !== null && pr.mergeSha !== null) {
     const mergedAt = second(pr.mergedAt);
@@ -10179,7 +10179,7 @@ async function readDeployments(client, repository, pr, deployedAt) {
       mapDeployment,
       { stop: (items) => items.some((d) => second(d.createdAt) < mergedAt) }
     );
-    if (window === null) return fail2("deployments");
+    if (window === null) return fail3("deployments");
     for (const d of window) {
       const created = second(d.createdAt);
       if (created >= mergedAt && created <= at) candidates.set(d.id, d);
@@ -10211,7 +10211,7 @@ async function readDeployments(client, repository, pr, deployedAt) {
         return { state: str(s.state), createdAt: timestamp(s.created_at) };
       }
     );
-    if (statuses === null) return fail2("deployments");
+    if (statuses === null) return fail3("deployments");
     const successes = statuses.filter((s) => s.state === "success").map((s) => s.createdAt).sort((a, b) => second(a) < second(b) ? -1 : second(a) > second(b) ? 1 : 0);
     deployments.push({ id: d.id, sha: d.sha, relation, successAt: successes[0] ?? null });
   }
@@ -10295,7 +10295,7 @@ async function readEvidence(client, input2) {
 // src/record/checker.ts
 import { readFileSync } from "node:fs";
 var CHECKER_NAME = "dunstan";
-var CHECKER_VERSION = "0.1.28";
+var CHECKER_VERSION = "0.1.29";
 function checkerIdentity(artifact) {
   return {
     name: CHECKER_NAME,
@@ -12898,6 +12898,7 @@ function sourceComparisonDigest(entries) {
 var SHA12 = /^[0-9a-f]{40}$/;
 var pass2 = { verdict: "pass" };
 var unverifiable3 = (reason) => ({ verdict: "unverifiable", reason });
+var fail2 = (reason) => ({ verdict: "fail", reason });
 function sessionLogNeedsCommits(entries, headSha) {
   return entries.some((e) => e.commits.some((c) => c !== null && SHA12.test(c) && c !== headSha));
 }
@@ -12910,7 +12911,7 @@ function commitProduced(value, evidence) {
   if (commits.status === "unpopulated") {
     return unverifiable3(`evidence_field_unpopulated:${commits.field}`);
   }
-  return commits.commits.includes(value) ? pass2 : unverifiable3("commit_not_in_pull_request");
+  return commits.commits.includes(value) ? pass2 : fail2("commit_not_in_pull_request");
 }
 function fileWritten(event, repoPath2, evidence) {
   if (!event.completed) return unverifiable3("write_not_completed");
@@ -12932,7 +12933,7 @@ function observedClaims(evidence) {
   const out = [];
   const push = (claim, decided2) => {
     out.push(
-      decided2.verdict === "pass" ? { ...claim, verdict: "pass" } : { ...claim, verdict: "unverifiable", reason: decided2.reason }
+      decided2.verdict === "pass" ? { ...claim, verdict: "pass" } : { ...claim, verdict: decided2.verdict, reason: decided2.reason }
     );
   };
   (evidence.sessionLogs ?? []).forEach((log, i) => {
@@ -12982,6 +12983,54 @@ function observedClaims(evidence) {
 }
 function observedClaimsDigest(claims) {
   return sha256Canonical(claims);
+}
+
+// src/sessionlog/verdict.ts
+var SHA13 = /^[0-9a-f]{40}$/;
+var HEAD_NOT_IN_SESSION_LOGS = "head_not_in_session_logs";
+var codeUnitOrder2 = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+function logIndex(claim) {
+  const match = /:\/sessionLogs\/([0-9]+)\//.exec(claim.id);
+  return match === null ? -1 : Number(match[1]);
+}
+function readLogs(evidence) {
+  const read2 = /* @__PURE__ */ new Set();
+  (evidence.sessionLogs ?? []).forEach((log, i) => {
+    if (log.adapter !== null) read2.add(i);
+  });
+  return read2;
+}
+function inSessionLogVerdictScope(blockStatus, evidence) {
+  return blockStatus === "missing" && readLogs(evidence).size > 0;
+}
+function sessionLogVerdict(blockStatus, evidence, observed) {
+  if (!inSessionLogVerdictScope(blockStatus, evidence)) return void 0;
+  const read2 = readLogs(evidence);
+  const deciding = observed.filter(
+    (c) => (c.kind === "commit_produced" || c.kind === "file_written") && read2.has(logIndex(c))
+  );
+  const commitClaims = deciding.filter((c) => c.kind === "commit_produced");
+  if (commitClaims.some((c) => c.verdict === "fail")) {
+    return { verdict: "fail", reasons: ["commit_not_in_pull_request"] };
+  }
+  const head = evidence.pullRequest.headSha;
+  const logCommits = (evidence.sessionLogs ?? []).filter((_, i) => read2.has(i)).flatMap((log) => log.commits.filter((c) => c !== null && SHA13.test(c)));
+  const headNamed = logCommits.includes(head);
+  if (headNamed && deciding.some((c) => c.verdict === "pass")) {
+    return { verdict: "pass", reasons: [] };
+  }
+  const reasons = /* @__PURE__ */ new Set();
+  if (!headNamed) reasons.add(HEAD_NOT_IN_SESSION_LOGS);
+  for (const c of commitClaims) {
+    if (c.verdict === "unverifiable" && c.reason !== void 0) reasons.add(c.reason);
+  }
+  return { verdict: "unverifiable", reasons: [...reasons].sort(codeUnitOrder2) };
+}
+function sessionLogVerdictDigest(value) {
+  return sha256Canonical(value);
+}
+function sessionLogsRead(evidence) {
+  return readLogs(evidence).size;
 }
 
 // src/record/build.ts
@@ -13115,6 +13164,12 @@ function buildRecord(input2) {
     const observed = observedClaims(evidence);
     record.predicate.observedClaims = observed;
     record.predicate.digests.observedClaims = observedClaimsDigest(observed);
+    const fromLogs = sessionLogVerdict(block.status, evidence, observed);
+    if (fromLogs !== void 0) {
+      record.predicate.sessionLogVerdict = fromLogs;
+      record.predicate.digests.sessionLogVerdict = sessionLogVerdictDigest(fromLogs);
+      record.predicate.verdict = fromLogs.verdict;
+    }
   }
   const compared = sourceComparison(block.status === "found" ? block.value : null, evidence);
   if (compared !== void 0) {
@@ -13412,10 +13467,11 @@ var FILES = { "handback-block-0.1.schema.json": `{
         },
         "advisory": { "$ref": "#/$defs/advisory" },
         "observedClaims": {
-          "description": "D.17: claims observed in the session logs evidence.sessionLogs holds, in log order and then timeline order, each checked against the record. They never enter the record's verdict or claims, and none is a fail.",
+          "description": "D.17: claims observed in the session logs evidence.sessionLogs holds, in log order and then timeline order, each checked against the record. They never enter the record's claims, and enter its verdict only through sessionLogVerdict (D.17.9). The one fail is a commit_produced with commit_not_in_pull_request.",
           "type": "array",
           "items": { "$ref": "#/$defs/observedClaim" }
         },
+        "sessionLogVerdict": { "$ref": "#/$defs/sessionLogVerdict" },
         "sourceComparison": {
           "description": "D.17.8: where a found block and the session logs differ, sorted by kind and then by value in code-unit order. Context only: no entry carries a verdict, and none enters the record's verdict, claims or observedClaims.",
           "type": "array",
@@ -13431,6 +13487,7 @@ var FILES = { "handback-block-0.1.schema.json": `{
             "readerClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "advisory": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "observedClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "sessionLogVerdict": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "sourceComparison": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
           }
         },
@@ -13448,6 +13505,14 @@ var FILES = { "handback-block-0.1.schema.json": `{
           "properties": {
             "digests": { "required": ["observedClaims"] },
             "evidence": { "required": ["sessionLogs"] }
+          }
+        },
+        "sessionLogVerdict": {
+          "required": ["observedClaims"],
+          "properties": {
+            "digests": { "required": ["sessionLogVerdict"] },
+            "evidence": { "required": ["sessionLogs"] },
+            "block": { "properties": { "status": { "const": "missing" } } }
           }
         },
         "sourceComparison": {
@@ -13909,7 +13974,7 @@ var FILES = { "handback-block-0.1.schema.json": `{
       ]
     },
     "observedClaim": {
-      "description": "D.17.4: a claim observed in a session log, and its check. pass or unverifiable, never fail.",
+      "description": "D.17.4: a claim observed in a session log, and its check. pass or unverifiable, and fail only for a commit_produced with commit_not_in_pull_request (D.17.9).",
       "type": "object",
       "required": ["id", "kind", "sessionId", "eventId", "value", "verdict"],
       "additionalProperties": false,
@@ -13925,12 +13990,58 @@ var FILES = { "handback-block-0.1.schema.json": `{
           "description": "file_written: the repository path, or null for an unmapped one. command_run: the command's class. commit_produced: the commit as the log gives it, or null for a form that is not 40 or 64 hex.",
           "oneOf": [{ "type": "string" }, { "type": "null" }]
         },
-        "verdict": { "enum": ["pass", "unverifiable"] },
+        "verdict": { "enum": ["pass", "fail", "unverifiable"] },
         "reason": { "$ref": "#/$defs/observedReason" }
       },
       "if": { "properties": { "verdict": { "const": "pass" } } },
       "then": { "not": { "required": ["reason"] } },
-      "else": { "required": ["reason"] }
+      "else": { "required": ["reason"] },
+      "allOf": [
+        {
+          "if": { "properties": { "verdict": { "const": "fail" } }, "required": ["verdict"] },
+          "then": {
+            "properties": {
+              "kind": { "const": "commit_produced" },
+              "reason": { "const": "commit_not_in_pull_request" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "reason": { "const": "commit_not_in_pull_request" } },
+            "required": ["reason"]
+          },
+          "then": { "properties": { "verdict": { "const": "fail" } } }
+        }
+      ]
+    },
+    "sessionLogVerdict": {
+      "description": "D.17.9: the verdict of a pull request with session logs and no block, from the logs an adapter read. The record's verdict equals its verdict. reasons is sorted in code-unit order, each reason once, and empty on pass.",
+      "type": "object",
+      "required": ["verdict", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "verdict": { "$ref": "record-0.1.schema.json#/$defs/verdict" },
+        "reasons": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^(?:head_not_in_session_logs|commit_not_in_pull_request|commit_format_differs|evidence_field_unpopulated:pullRequestCommits|source_unreadable:pull_request_commits)$"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "verdict": { "const": "pass" } } },
+          "then": { "properties": { "reasons": { "maxItems": 0 } } },
+          "else": { "properties": { "reasons": { "minItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "verdict": { "const": "fail" } } },
+          "then": { "properties": { "reasons": { "const": ["commit_not_in_pull_request"] } } }
+        }
+      ]
     },
     "sourceComparison": {
       "description": "D.17.8: one difference between a found block and the session logs. No verdict. value is the path for declared_not_written and written_not_declared, the reason the pull request's file list was not read in full for files_not_read, the block's head commit for head_not_in_logs, and null for tests_declared_no_test_command.",
@@ -15529,6 +15640,18 @@ function fileFlags(record) {
   }
   return flags;
 }
+var printable = (text) => text.replace(
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the characters it escapes
+  /[\u0000-\u001f\u007f-\u009f]/g,
+  (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
+);
+function sessionLogVerdictLine(record) {
+  const fromLogs = record.predicate.sessionLogVerdict;
+  const n = sessionLogsRead(record.predicate.evidence);
+  const logs = `${n} session ${n === 1 ? "log" : "logs"}`;
+  const reasons = fromLogs === void 0 || fromLogs.reasons.length === 0 ? "" : ` (${fromLogs.reasons.map(printable).join(", ")})`;
+  return `no handback block: verdict from ${logs}${reasons}`;
+}
 var sideText = (s) => "reason" in s ? `none settled (${s.reason})` : `${s.executed} executed, ${s.skipped} skipped, ${s.failed} failed`;
 var recordName = (r) => `${r.workflow} / ${r.job}`;
 function contextText(flag) {
@@ -15771,6 +15894,11 @@ var SCAN_REMEDIES = {
   record_ambiguous: line("Several runs at the head disagree on the count."),
   "source_unreadable:artifact": ({ hasToken }) => hasToken ? "the run uploaded the SARIF file, but it could not be read: it expired, was uploaded outside the latest attempt of the named job, the job had not completed, or the file is not SARIF 2.1.0 within the checker's limits. Re-run the job to upload it again, or check again once the job completes." : "GitHub answers an artifact download only with a token (401 without one, even on a public repository). Check again with GITHUB_TOKEN set to a token that can read the repository, with actions: read."
 };
+var SESSION_LOG_REMEDIES = {
+  head_not_in_session_logs: line(
+    "Give the log of the session that made the head commit, or add a dunstan-handback block to the report."
+  )
+};
 
 // src/action/outcome.ts
 function conclusionFor(verdict, unverifiable4) {
@@ -15795,6 +15923,10 @@ function code(value) {
 }
 function titleFor(record) {
   const p = record.predicate;
+  if (p.sessionLogVerdict !== void 0) {
+    const line2 = sessionLogVerdictLine(record).replace("no handback block:", "no handback block,");
+    return `${p.verdict}: ${line2}`.slice(0, 250);
+  }
   if (p.block.status !== "found") return `${p.verdict}: ${p.block.reason}`;
   const total = p.claims.length;
   if (p.verdict === "pass") return `pass: ${total} of ${total} claims hold`;

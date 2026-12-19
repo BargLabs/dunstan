@@ -29,9 +29,12 @@ import {
   issueKey,
   migrate,
   PR,
+  postedFixtureLog,
+  postedLog,
   REPO,
   ROOT,
   recordedGitHub,
+  SESSION_LOG_ROOT,
   SIGNER,
   scenarioReport,
   sshSigningKey,
@@ -144,7 +147,7 @@ describe('the built Worker on the Workers runtime', () => {
     expect(status).toBe(200);
     expect(body).toEqual({
       status: 'ok',
-      checker: { name: 'dunstan', version: '0.1.28', digest: { sha256: built.digest } },
+      checker: { name: 'dunstan', version: '0.1.29', digest: { sha256: built.digest } },
       spec: '0.1.14',
     });
   });
@@ -208,6 +211,86 @@ describe('the built Worker on the Workers runtime', () => {
     }
     expect(await stored(`records/${INSTALLATION}/`)).toEqual([
       `records/${INSTALLATION}/${body.id as string}.json`,
+    ]);
+  });
+
+  // Stage 3: session logs posted inline are read in the Worker by the CLI's extractor, the record is
+  // a DRAFT 0.2.0 record, the bundle carries the DRAFT record schema, and no request is made for a
+  // log: its uri is a name only.
+  it('checks a pull request with a session log posted inline, fetching nothing for it', async () => {
+    expect(readFileSync(built.checkerPath, 'utf8')).toContain('"record-0.2-draft.schema.json":');
+    const key = await issueKey(DB);
+    outbound.length = 0;
+    const log = postedFixtureLog(
+      'cursor-commands.json',
+      'https://logs.example.com/runs/812/cursor-commands.json',
+    );
+    const { status, body } = await call('/v0.1/check', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        repository: REPO,
+        pullRequest: PR,
+        report: scenarioReport(),
+        sessionLogs: [log],
+        sessionLogRoot: SESSION_LOG_ROOT,
+      }),
+    });
+    expect(status).toBe(200);
+    const record = parseStrictJson(body.record as string) as {
+      predicateType: string;
+      predicate: { evidence: { sessionLogs: { sha256: string }[] } };
+    };
+    expect(record.predicateType).toBe('https://barglabs.ai/dunstan/record/v0.2-draft');
+    expect(record.predicate.evidence.sessionLogs.map((s) => s.sha256)).toEqual([log.sha256]);
+    expect(verifyRecord(record).problems).toEqual([]);
+    expect(body.rerun).toMatchObject({ sessionLogs: ['cursor-commands.json'] });
+    expect(outbound.some((r) => r.url.includes('logs.example.com'))).toBe(false);
+    for (const r of outbound) {
+      expect(() => checkRoute(r.method, r.url, r.body, r.accept)).not.toThrow();
+    }
+  });
+
+  it('checks a body just under 16 MiB, three logs near 4 MiB each, on the Workers runtime', async () => {
+    // The largest request the API admits, through workerd: the body's text, its parse and each
+    // decoded log are held as check.ts's MAX_REQUEST_WITH_SESSION_LOGS_BYTES comment counts them.
+    // Miniflare does not hold an isolate to production's 128 MB, so this pins that such a request
+    // is read, decoded and checked here; the live check after deploy measures the memory.
+    const MiB = 1024 * 1024;
+    const logOfSize = (size: number, id: string) => {
+      const head = `{"sessionId":"${id}","provider":{"harness":{"name":"cursor"}},"timeline":[],"pad":"`;
+      return new TextEncoder().encode(`${head}${'a'.repeat(size - head.length - 2)}"}`);
+    };
+    const key = await issueKey(DB);
+    const request = (third: number) => ({
+      repository: REPO,
+      pullRequest: PR,
+      report: scenarioReport(),
+      sessionLogs: [
+        postedLog(logOfSize(4 * MiB, 'big-1'), 'big-1.json'),
+        postedLog(logOfSize(4 * MiB, 'big-2'), 'big-2.json'),
+        postedLog(logOfSize(third, 'big-3'), 'big-3.json'),
+      ],
+    });
+    // The third log's size that brings the body to 16 MiB less 16 KiB.
+    const fixed = JSON.stringify(request(300)).length - 400;
+    const third = Math.floor(((16 * MiB - 16 * 1024 - fixed) / 4) * 3);
+    const body = JSON.stringify(request(third));
+    expect(body.length).toBeGreaterThan(16 * MiB - 32 * 1024);
+    expect(body.length).toBeLessThanOrEqual(16 * MiB);
+    const answer = await call('/v0.1/check', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}` },
+      body,
+    });
+    expect(answer.status).toBe(200);
+    const record = parseStrictJson(answer.body.record as string) as {
+      predicate: { evidence: { sessionLogs: { sessionId: string }[] } };
+    };
+    expect(record.predicate.evidence.sessionLogs.map((s) => s.sessionId)).toEqual([
+      'big-1',
+      'big-2',
+      'big-3',
     ]);
   });
 

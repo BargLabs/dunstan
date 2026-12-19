@@ -1,7 +1,10 @@
 // Observed claims (DRAFT 0.2.0, spec D.17.4): what a session log says the session did, each checked
-// against the record. The verdict is `pass` or `unverifiable`, never `fail`: a log is a statement
-// about the session, not about the pull request, so its absence from the pull request does not
-// contradict it. Observed claims never enter `predicate.verdict` or `predicate.claims`.
+// against the record. The verdict is `pass` or `unverifiable`: a log is a statement about the
+// session, not about the pull request, so a path's absence from the pull request does not contradict
+// it. The one `fail` is a 40-hex commit the log says the session produced that the pull request's
+// commit list, read in full, lacks (D.17.9, the operator's ruling of 2026-12-19). Observed claims
+// never enter `predicate.claims`, and enter `predicate.verdict` only through `sessionLogVerdict`
+// (src/sessionlog/verdict.ts), when the block is missing.
 //
 // A pure function of `evidence.sessionLogs` and the rest of the evidence, so offline verify
 // recomputes them from the record alone, without the log.
@@ -12,9 +15,10 @@ import type { JsonValue } from '../spec/json.js';
 
 const SHA1 = /^[0-9a-f]{40}$/;
 
-type Decided = { verdict: 'pass' } | { verdict: 'unverifiable'; reason: string };
+type Decided = { verdict: 'pass' } | { verdict: 'fail' | 'unverifiable'; reason: string };
 const pass: Decided = { verdict: 'pass' };
 const unverifiable = (reason: string): Decided => ({ verdict: 'unverifiable', reason });
+const fail = (reason: string): Decided => ({ verdict: 'fail', reason });
 
 // Whether a 40-hex commit a log names needs the pull request's commits read: one that is the head
 // passes on the head alone.
@@ -34,7 +38,9 @@ function commitProduced(value: string | null, evidence: Evidence): Decided {
   if (commits.status === 'unpopulated') {
     return unverifiable(`evidence_field_unpopulated:${commits.field}`);
   }
-  return commits.commits.includes(value) ? pass : unverifiable('commit_not_in_pull_request');
+  // Read, and read in full: a list shorter than the count GitHub gives is recorded unreadable
+  // (section 7.4), so a commit missing from it is missing from the pull request.
+  return commits.commits.includes(value) ? pass : fail('commit_not_in_pull_request');
 }
 
 function fileWritten(event: SessionLogEvent, repoPath: string | null, evidence: Evidence): Decided {
@@ -66,7 +72,7 @@ export function observedClaims(evidence: Evidence): ObservedClaim[] {
     out.push(
       decided.verdict === 'pass'
         ? { ...claim, verdict: 'pass' }
-        : { ...claim, verdict: 'unverifiable', reason: decided.reason },
+        : { ...claim, verdict: decided.verdict, reason: decided.reason },
     );
   };
   (evidence.sessionLogs ?? []).forEach((log, i) => {

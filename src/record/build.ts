@@ -16,6 +16,7 @@ import type {
   Evidence,
   ObservedClaim,
   SessionLogEntry,
+  SessionLogVerdict,
   SourceComparison,
   Verdict,
 } from '../check/types.js';
@@ -26,6 +27,7 @@ import {
 } from '../retrieval/reader-claims.js';
 import { sourceComparison, sourceComparisonDigest } from '../sessionlog/compare.js';
 import { observedClaims, observedClaimsDigest } from '../sessionlog/observed.js';
+import { sessionLogVerdict, sessionLogVerdictDigest } from '../sessionlog/verdict.js';
 import {
   BLOCK_SUBJECT_NAME,
   DRAFT_BLOCK_VERSION,
@@ -107,8 +109,12 @@ export interface Predicate {
   readerClaims?: ReaderClaim[];
   // DRAFT 0.2.0 only. Advisories never enter `verdict` or `claims`.
   advisory?: AdvisorySection;
-  // DRAFT 0.2.0 only (D.17). Claims observed in session logs never enter `verdict` or `claims`.
+  // DRAFT 0.2.0 only (D.17). Claims observed in session logs never enter `claims`, and enter
+  // `verdict` only through `sessionLogVerdict`.
   observedClaims?: ObservedClaim[];
+  // DRAFT 0.2.0 only (D.17.9). With no block and a log an adapter read, the verdict from the logs;
+  // `verdict` equals its verdict.
+  sessionLogVerdict?: SessionLogVerdict;
   // DRAFT 0.2.0 only (D.17.8). Where a found block and the session logs differ: context, never a
   // verdict, and never part of `verdict`, `claims` or `observedClaims`.
   sourceComparison?: SourceComparison[];
@@ -118,6 +124,7 @@ export interface Predicate {
     readerClaims?: string;
     advisory?: string;
     observedClaims?: string;
+    sessionLogVerdict?: string;
     sourceComparison?: string;
   };
   rerun: { offline: string; online: string };
@@ -322,11 +329,19 @@ export function buildRecord(input: BuildInput): DunstanRecord {
     record.predicate.advisory = advisory;
     record.predicate.digests.advisory = advisoryDigest(advisory);
   }
-  // D.17: computed from the evidence after the verdict, and never read by it.
+  // D.17: computed from the evidence after the verdict, and read by it only as D.17.9 gives.
   if (evidence.sessionLogs !== undefined) {
     const observed = observedClaims(evidence);
     record.predicate.observedClaims = observed;
     record.predicate.digests.observedClaims = observedClaimsDigest(observed);
+    // D.17.9: no block, and a log an adapter read: the verdict is the logs'. Otherwise nothing is
+    // added and the verdict is the block's, as before.
+    const fromLogs = sessionLogVerdict(block.status, evidence, observed);
+    if (fromLogs !== undefined) {
+      record.predicate.sessionLogVerdict = fromLogs;
+      record.predicate.digests.sessionLogVerdict = sessionLogVerdictDigest(fromLogs);
+      record.predicate.verdict = fromLogs.verdict;
+    }
   }
   // D.17.8: the found block compared with the session logs, as context. Computed after the verdict,
   // and never read by it.

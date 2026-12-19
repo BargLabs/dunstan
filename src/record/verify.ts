@@ -11,6 +11,7 @@ import { checkReaderClaim } from '../retrieval/reader-claims.js';
 import { sourceComparison, sourceComparisonDigest } from '../sessionlog/compare.js';
 import { RULES_ID } from '../sessionlog/extract.js';
 import { observedClaims, observedClaimsDigest } from '../sessionlog/observed.js';
+import { sessionLogVerdict, sessionLogVerdictDigest } from '../sessionlog/verdict.js';
 import {
   DRAFT_PREDICATE_TYPE,
   GITLAB_DRAFT_PREDICATE_TYPE,
@@ -130,11 +131,27 @@ export function verifyRecord(value: unknown): VerifyResult {
       message: `recorded ${canonicalize((p.claims[at] ?? null) as JsonValue)}, recomputed ${canonicalize((claims[at] ?? null) as JsonValue)}`,
     });
   }
+  // DRAFT 0.2.0 (D.17.9): with no block and a log an adapter read, the verdict is the one the logs
+  // give, recomputed from the recorded evidence and the observed claims recomputed from it.
+  const fromLogs =
+    draft && evidence.sessionLogs !== undefined
+      ? sessionLogVerdict(p.block.status, evidence, observedClaims(evidence))
+      : undefined;
+  if (draft && (fromLogs !== undefined || p.sessionLogVerdict !== undefined)) {
+    differ('/predicate/sessionLogVerdict', p.sessionLogVerdict ?? null, fromLogs ?? null);
+    if (p.sessionLogVerdict !== undefined) {
+      differ(
+        '/predicate/digests/sessionLogVerdict',
+        p.digests.sessionLogVerdict ?? null,
+        sessionLogVerdictDigest(p.sessionLogVerdict),
+      );
+    }
+  }
   // A DRAFT block's scan rows (D.15) are recomputed above and left out of the verdict.
   differ(
     '/predicate/verdict',
     p.verdict,
-    overallVerdict(p.block.status as BlockStatus, verdictClaims(claims)),
+    fromLogs?.verdict ?? overallVerdict(p.block.status as BlockStatus, verdictClaims(claims)),
   );
   differ(
     '/predicate/digests/claims',

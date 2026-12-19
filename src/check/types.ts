@@ -398,16 +398,24 @@ export interface SessionLogEntry {
 
 export type ObservedKind = 'file_written' | 'command_run' | 'commit_produced';
 
-// DRAFT 0.2.0 only (D.17): a claim observed in a session log. Never `fail`, and never part of the
-// record's verdict or its claim rows.
+// DRAFT 0.2.0 only (D.17): a claim observed in a session log. `fail` only for a commit_produced a
+// fully read commit list lacks (D.17.9). Never a claim row; part of the record's verdict only through
+// `sessionLogVerdict`, when the block is missing.
 export interface ObservedClaim {
   id: string;
   kind: ObservedKind;
   sessionId: string;
   eventId: string | null;
   value: string | null;
-  verdict: 'pass' | 'unverifiable';
+  verdict: 'pass' | 'fail' | 'unverifiable';
   reason?: string;
+}
+
+// DRAFT 0.2.0 only (D.17.9): the verdict of a pull request with session logs and no block, from the
+// logs an adapter read. `reasons` is sorted and de-duplicated, and empty on `pass`.
+export interface SessionLogVerdict {
+  verdict: 'pass' | 'fail' | 'unverifiable';
+  reasons: string[];
 }
 
 export type SourceComparisonKind =

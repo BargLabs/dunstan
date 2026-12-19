@@ -263,17 +263,29 @@ describe('the rules', () => {
     const spec = readFileSync(new URL('../../spec/claim-format.md', import.meta.url), 'utf8');
     const start = spec.indexOf('\n**DRAFT reasons.**');
     const table = spec.slice(start, spec.indexOf('\n## ', start));
-    const listed = [...table.matchAll(/^\| `([^`]+)` \| unverifiable \|/gm)].map((m) => m[1]);
+    // commit_not_in_pull_request is a fail (D.17.9); head_not_in_session_logs is a session-log
+    // verdict's reason only, never an observed claim's.
+    const rows = [...table.matchAll(/^\| `([^`]+)` \| (unverifiable|fail) \|/gm)].map((m) => m[1]);
+    const listed = rows.filter((r) => r !== 'head_not_in_session_logs');
     const schema = JSON.parse(
       readFileSync(
         new URL('../../spec/schema/record-0.2-draft.schema.json', import.meta.url),
         'utf8',
       ),
-    ) as { $defs: { observedReason: { pattern: string } } };
+    ) as {
+      $defs: {
+        observedReason: { pattern: string };
+        sessionLogVerdict: { properties: { reasons: { items: { pattern: string } } } };
+      };
+    };
     const pattern = schema.$defs.observedReason.pattern;
     const own = pattern.slice('^(?:'.length, pattern.indexOf('|file_list_truncated')).split('|');
     expect(listed).toEqual(own);
     expect(own).toHaveLength(7);
+    expect(rows).toContain('head_not_in_session_logs');
+    expect(schema.$defs.sessionLogVerdict.properties.reasons.items.pattern).toContain(
+      'head_not_in_session_logs',
+    );
   });
 });
 

@@ -7,6 +7,7 @@
 // check runs, by its work lease. Reconciliation reads held pull requests' merge state from GitHub, so
 // one that merged in an earlier month gives its slot back.
 
+import type { DunstanRecord } from '../../src/record/build.js';
 import type { Database } from './env.js';
 import type { SignalSource } from './selection.js';
 
@@ -81,6 +82,19 @@ export async function ledgerRow(
     )
     .bind(installationId, repository, pullNumber)
     .first<LedgerRow>();
+}
+
+// Whether a record checked a claim, which the ledger's has_checked_claim and the Free limit count: a
+// claim row, or a verdict from session logs (DRAFT D.17.9) with at least one commit_produced or
+// file_written observed claim (the operator's ruling Q session-log-verdict-billable, 19 Dec 2026). A
+// record whose logs gave only command events checked nothing, as one with no block and no logs.
+export function recordCheckedClaim(record: DunstanRecord): boolean {
+  const p = record.predicate;
+  if (p.claims.length > 0) return true;
+  if (p.sessionLogVerdict === undefined) return false;
+  return (p.observedClaims ?? []).some(
+    (c) => c.kind === 'commit_produced' || c.kind === 'file_written',
+  );
 }
 
 // The sources this observation read take its values; a source it did not read keeps what an earlier

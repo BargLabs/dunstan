@@ -31,7 +31,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.28', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.29', digest: { sha256: 'a'.repeat(64) } };
 const NOW = new Date('2026-10-04T12:00:00Z');
 // The Worker's artifact budgets (docs/hosted.md, "Artifact size").
 const WORKER_ARCHIVE_BUDGET = 24 * MiB;
@@ -242,12 +242,14 @@ describe('POST /v0.1/check', () => {
     expect((await handle(request, emulated.env, deps())).status).toBe(400);
   });
 
-  it('answers 413 for a streamed body over 1 MiB, without a length', async () => {
+  // A body may carry session logs up to 16 MiB (session-logs.test.ts); without them the limit is
+  // still 1 MiB, with the same answer as before session logs.
+  function streamed(chunks: number) {
     const chunk = new TextEncoder().encode('x'.repeat(64 * 1024));
-    let sent = 0;
+    const counter = { sent: 0 };
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
-        if (sent++ < 20) controller.enqueue(chunk);
+        if (counter.sent++ < chunks) controller.enqueue(chunk);
         else controller.close();
       },
     });
@@ -257,8 +259,54 @@ describe('POST /v0.1/check', () => {
       body,
       duplex: 'half',
     } as RequestInit);
+    return { request, counter };
+  }
+
+  it('answers 413 for a streamed body over 1 MiB, without a length, with the 1 MiB message', async () => {
+    const { request } = streamed(20);
+    const response = await handle(request, emulated.env, deps());
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({
+      error: { code: 'too_large', message: 'the body is over 1048576 bytes' },
+    });
+  });
+
+  it('stops reading a streamed body once it is past 16 MiB', async () => {
+    const { request, counter } = streamed(16 * 20);
     expect((await handle(request, emulated.env, deps())).status).toBe(413);
-    expect(sent).toBeLessThan(20);
+    expect(counter.sent).toBeLessThan(16 * 20);
+  });
+
+  it('answers a 1.5 MiB body without session logs with 413 and the message it always had', async () => {
+    const d = deps();
+    const response = await handle(
+      checkRequest(key, { repository: REPO, pullRequest: PR, report: 'x'.repeat(1.5 * MiB) }),
+      emulated.env,
+      d,
+    );
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({
+      error: { code: 'too_large', message: 'the body is over 1048576 bytes' },
+    });
+    expect(d.requests).toEqual([]);
+    expect(await storedCount()).toBe(0);
+  });
+
+  it('answers a body over 16 MiB without session logs with 413 naming the 16 MiB read limit', async () => {
+    // Above the read limit with session logs, the body is refused before it is parsed, so whether
+    // it carries logs is never known: the message names the read limit, not 1 MiB.
+    const d = deps();
+    const response = await handle(
+      checkRequest(key, { repository: REPO, pullRequest: PR, report: 'x'.repeat(16 * MiB + 1) }),
+      emulated.env,
+      d,
+    );
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({
+      error: { code: 'too_large', message: 'the body is over 16777216 bytes' },
+    });
+    expect(d.requests).toEqual([]);
+    expect(await storedCount()).toBe(0);
   });
 
   it('stores nothing and returns no verdict when the App is uninstalled during the check', async () => {

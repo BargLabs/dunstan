@@ -19,6 +19,48 @@ export function fromBase64(text: string): Uint8Array {
   return out;
 }
 
+// Standard base64 (RFC 4648 section 4) read strictly: the standard alphabet only, no whitespace,
+// padding to a multiple of four characters and only at the end, and no bits set past the last byte,
+// so each byte string has exactly one accepted form. Returns the decoded length, or null for any
+// other text; nothing is allocated.
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_VALUE = new Int16Array(128).fill(-1);
+for (let i = 0; i < BASE64_ALPHABET.length; i++) BASE64_VALUE[BASE64_ALPHABET.charCodeAt(i)] = i;
+const base64Value = (text: string, i: number): number => {
+  const code = text.charCodeAt(i);
+  return code < 128 ? (BASE64_VALUE[code] as number) : -1;
+};
+
+export function strictBase64Length(text: string): number | null {
+  if (text.length % 4 !== 0) return null;
+  const pad = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
+  const data = text.length - pad;
+  for (let i = 0; i < data; i++) if (base64Value(text, i) < 0) return null;
+  // The last character before the padding carries 2 (one `=`) or 4 (two) bits past the end.
+  if (pad === 1 && (base64Value(text, data - 1) & 0x03) !== 0) return null;
+  if (pad === 2 && (base64Value(text, data - 1) & 0x0f) !== 0) return null;
+  return (text.length / 4) * 3 - pad;
+}
+
+// Decodes text strictBase64Length accepted.
+export function fromStrictBase64(text: string): Uint8Array {
+  const length = strictBase64Length(text);
+  if (length === null) throw new Error('not strict base64');
+  const out = new Uint8Array(length);
+  let o = 0;
+  for (let i = 0; i < text.length; i += 4) {
+    const n =
+      (base64Value(text, i) << 18) |
+      (base64Value(text, i + 1) << 12) |
+      (Math.max(0, base64Value(text, i + 2)) << 6) |
+      Math.max(0, base64Value(text, i + 3));
+    if (o < length) out[o++] = (n >> 16) & 0xff;
+    if (o < length) out[o++] = (n >> 8) & 0xff;
+    if (o < length) out[o++] = n & 0xff;
+  }
+  return out;
+}
+
 export function hex(bytes: Uint8Array): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }

@@ -2,7 +2,7 @@
 // and R2 emulators (Miniflare), and a GitHub that answers from the recorded responses in recorded/.
 
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -214,4 +214,29 @@ export const SCENARIO_BLOCK = {
 
 export function scenarioReport(): string {
   return `Done.\n\n\`\`\`dunstan-handback\n${JSON.stringify(SCENARIO_BLOCK, null, 2)}\n\`\`\`\n`;
+}
+
+// ---------------------------------------------------------------- session logs (DRAFT D.17)
+
+// The hand-made logs of fixtures/session-logs/ (none is a real log) and the root they are under.
+export const SESSION_LOGS = join(ROOT, 'fixtures/session-logs');
+export const SESSION_LOG_ROOT = '/home/dev/example-repo';
+
+export interface PostedSessionLog {
+  uri: string;
+  sha256: string;
+  bytes: string;
+}
+
+// One `sessionLogs` entry of a request: the bytes, standard base64 with padding, and their SHA-256.
+export function postedLog(bytes: Uint8Array, uri: string): PostedSessionLog {
+  return {
+    uri,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    bytes: Buffer.from(bytes).toString('base64'),
+  };
+}
+
+export function postedFixtureLog(file: string, uri = file): PostedSessionLog {
+  return postedLog(readFileSync(join(SESSION_LOGS, file)), uri);
 }

@@ -25,7 +25,7 @@ handback covers what the issue asked for: an accurate report of the wrong work p
 
 ## What it runs, reads and sends
 
-The plugin starts the MCP server with `npx -y dunstan@0.1.28 mcp`, which downloads the `dunstan`
+The plugin starts the MCP server with `npx -y dunstan@0.1.29 mcp`, which downloads the `dunstan`
 package at that exact version from the npm registry. The package is one self-contained file with no
 dependencies. The server runs on your machine and reads GitHub's API directly from it: the pull
 request, its files, commits, check runs, workflow runs and artifacts, deployments, and the issues the
@@ -33,6 +33,35 @@ block references. For a GitLab merge request it reads the same evidence from the
 check names, with the optional GitLab token, which it never sends to GitHub; nor the GitHub token to
 GitLab. Every request is a read. Nothing is written to either forge or the repository, and nothing is
 sent to Barg Labs.
+
+## Changes in 0.1.29
+
+Session-log claims, stage 2c (spec D.17.9). This is DRAFT (spec DRAFT 0.2.0). It runs from the
+command line, and in a hosted check that posts session logs (stage 3). It has no MCP tool option
+and no Action input.
+
+- **A pull request with session logs and no block gets its verdict from the logs.** With
+  `dunstan check --session-log`, no handback block, and at least one log of a harness with an
+  adapter, the record gains `sessionLogVerdict`, and its verdict is the logs':
+  - `fail` when a log names a commit that the pull request's commit list, read in full, does not
+    hold;
+  - `pass` when nothing fails and the pull request's head is among the logs' commits;
+  - otherwise `unverifiable`, with the reasons, such as `head_not_in_session_logs`.
+
+  Under the verdict the CLI prints `no handback block: verdict from <n> session log(s)`, and for
+  `head_not_in_session_logs` it prints a remedy: give the log of the session that made the head
+  commit, or add a block. `dunstan verify` recomputes the member and the verdict. Before 0.1.29,
+  such a report was `unverifiable` (`block_missing`) whatever its logs showed.
+- **A commit outside the pull request is a `fail` observed claim.** A `commit_produced` claim whose
+  commit the fully read commit list lacks now reads `fail` (`commit_not_in_pull_request`) in every
+  record with logs. With a block it stays out of the verdict: the block's verdict, claim rows and
+  `digests.claims` are unchanged.
+- **Unchanged.** A record with a block, a record whose logs have no adapter, and every record
+  written without `--session-log` are written as 0.1.28 writes them, apart from the version.
+
+Also, outside this package: a hosted record whose verdict came from session logs, and whose logs
+gave at least one commit or written file, counts as a record that checked a claim
+(`docs/hosted.md`, "What counts").
 
 ## Changes in 0.1.28
 

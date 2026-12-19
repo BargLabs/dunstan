@@ -8,15 +8,21 @@ import type { Verdict } from '../check/types.js';
 import type { GitHubClient } from '../evidence/http.js';
 import type { EvidenceReaders } from '../pipeline/check-pull-request.js';
 import type { DunstanRecord } from '../record/build.js';
-import { type RemedyContext, remedyFor, scanRemedyFor } from '../remedy/remedies.js';
+import {
+  type RemedyContext,
+  remedyFor,
+  scanRemedyFor,
+  sessionLogRemedyFor,
+} from '../remedy/remedies.js';
 import {
   contextFlags,
   contextText,
   sessionLogContextLines,
+  sessionLogVerdictLine,
   sourceComparisonContextLines,
   trailerContextLines,
 } from './context.js';
-import { VERDICT_LIMITS } from './limits.js';
+import { SESSION_LOG_VERDICT_LIMITS, VERDICT_LIMITS } from './limits.js';
 
 export interface CliIo {
   out: (text: string) => void;
@@ -189,7 +195,19 @@ export function renderRecord(record: DunstanRecord, context: RemedyContext): str
       ...flags.map((f) => `  ${contextText(f)}`),
     );
   }
-  lines.push('', `verdict: ${p.verdict}`, VERDICT_LIMITS[p.verdict]);
+  const fromLogs = p.sessionLogVerdict;
+  if (fromLogs === undefined) {
+    lines.push('', `verdict: ${p.verdict}`, VERDICT_LIMITS[p.verdict]);
+  } else {
+    // DRAFT D.17.9: no block, so the verdict came from the session logs; then the reasons, a remedy
+    // for each a person can act on, and what such a verdict shows.
+    lines.push('', `verdict: ${p.verdict}`, sessionLogVerdictLine(record));
+    for (const reason of fromLogs.reasons) {
+      const remedy = sessionLogRemedyFor(reason, context);
+      if (remedy !== undefined) lines.push(`  remedy: ${remedy}`);
+    }
+    lines.push(SESSION_LOG_VERDICT_LIMITS[p.verdict]);
+  }
   // DRAFT D.16: what the commits declare, after the verdict and never part of it.
   const trailers = trailerContextLines(record);
   if (trailers.length > 0) {
@@ -205,7 +223,9 @@ export function renderRecord(record: DunstanRecord, context: RemedyContext): str
   if (sessions.length > 0) {
     lines.push(
       '',
-      'session logs (context, not part of the verdict):',
+      fromLogs === undefined
+        ? 'session logs (context, not part of the verdict):'
+        : 'session logs (the verdict above came from them):',
       ...sessions.map((s) => `  ${s}`),
     );
   }

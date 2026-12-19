@@ -244,6 +244,21 @@ export function scanRemedyFor(claim: Claim, context: RemedyContext): string | un
   return SCAN_REMEDIES[claim.reason]?.(context) ?? remedyForReason(claim.reason, context);
 }
 
+// DRAFT 0.2.0 (D.17.9): the line under a verdict that came from session logs, for each reason it
+// can carry that a person can act on. Kept apart from REMEDIES, whose lines the survey mapping's
+// digest covers, so no survey changes. A `fail` (commit_not_in_pull_request) is decided, and the read
+// reasons a session-log verdict reuses take no line here.
+export const SESSION_LOG_REMEDIES: Readonly<Record<string, Remedy>> = {
+  head_not_in_session_logs: line(
+    'Give the log of the session that made the head commit, or add a dunstan-handback block to the report.',
+  ),
+};
+
+// The remedy for one reason of a session-log verdict (D.17.9), or undefined.
+export function sessionLogRemedyFor(reason: string, context: RemedyContext): string | undefined {
+  return SESSION_LOG_REMEDIES[reason]?.(context);
+}
+
 // Every line in one context, keyed by reason: what the survey mapping's digest covers.
 export function remedyTable(context: RemedyContext): Record<string, string> {
   return Object.fromEntries(Object.entries(REMEDIES).map(([reason, r]) => [reason, r(context)]));

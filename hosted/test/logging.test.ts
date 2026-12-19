@@ -9,9 +9,22 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { newApiKey } from '../scripts/issue-key.js';
 import { handle, internalErrorLine, sweepLine } from '../src/app.js';
 import type { Database } from '../src/env.js';
-import { checkRequest, type Emulated, emulators, fakeNetwork, PR, REPO, ROOT } from './support.js';
+import {
+  checkRequest,
+  type Emulated,
+  emulators,
+  fakeNetwork,
+  installationPayload,
+  issueKey,
+  PR,
+  postedFixtureLog,
+  REPO,
+  ROOT,
+  SESSION_LOG_ROOT,
+  webhook,
+} from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.28', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.29', digest: { sha256: 'a'.repeat(64) } };
 
 let emulated: Emulated;
 beforeAll(async () => {
@@ -49,6 +62,66 @@ describe('the Worker’s log lines', () => {
       }
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it('log nothing of a session log when a request that carries one fails inside the Worker', async () => {
+    const env = emulated.env;
+    const deps = { checker: CHECKER, network: fakeNetwork().fetch, now: () => new Date() };
+    await handle(await webhook('installation', installationPayload('created')), env, deps);
+    const key = await issueKey(env.DB);
+    const commands = postedFixtureLog(
+      'cursor-commands.json',
+      'https://logs.example.com/cursor-commands.json?sig=QUERYSECRET',
+    );
+    const prose = postedFixtureLog('cursor-prose.json');
+    // The key is read and the logs are read and checked; the ledger write, after the check, fails
+    // with an error whose message quotes the log.
+    const failing: Database = {
+      prepare: (sql: string) => {
+        if (sql.includes('claim_meter_prs')) {
+          throw new TypeError(`${commands.bytes} abc123 ${SESSION_LOG_ROOT}`);
+        }
+        return env.DB.prepare(sql);
+      },
+      batch: (statements) => env.DB.batch(statements),
+    };
+    const logged: string[] = [];
+    const spies = (['log', 'error', 'warn', 'info', 'debug'] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation((...args: unknown[]) => {
+        logged.push(args.map(String).join(' '));
+      }),
+    );
+    let response: Response;
+    try {
+      response = await handle(
+        checkRequest(key, {
+          repository: REPO,
+          pullRequest: PR,
+          report: 'report text',
+          sessionLogs: [commands, prose],
+          sessionLogRoot: SESSION_LOG_ROOT,
+        }),
+        { ...env, DB: failing },
+        deps,
+      );
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
+    expect(response.status).toBe(500);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatch(/^dunstan-hosted: internal error TypeError\n\s+at /);
+    const text = `${logged.join('\n')}\n${await response.text()}`;
+    for (const s of [
+      'abc123',
+      'I changed src/a.ts',
+      '/home/dev',
+      'QUERYSECRET',
+      'logs.example.com',
+      commands.bytes.slice(0, 40),
+      prose.bytes.slice(0, 40),
+    ]) {
+      expect(text).not.toContain(s);
     }
   });
 

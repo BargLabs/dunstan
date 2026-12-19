@@ -100,10 +100,11 @@
         },
         "advisory": { "$ref": "#/$defs/advisory" },
         "observedClaims": {
-          "description": "D.17: claims observed in the session logs evidence.sessionLogs holds, in log order and then timeline order, each checked against the record. They never enter the record's verdict or claims, and none is a fail.",
+          "description": "D.17: claims observed in the session logs evidence.sessionLogs holds, in log order and then timeline order, each checked against the record. They never enter the record's claims, and enter its verdict only through sessionLogVerdict (D.17.9). The one fail is a commit_produced with commit_not_in_pull_request.",
           "type": "array",
           "items": { "$ref": "#/$defs/observedClaim" }
         },
+        "sessionLogVerdict": { "$ref": "#/$defs/sessionLogVerdict" },
         "sourceComparison": {
           "description": "D.17.8: where a found block and the session logs differ, sorted by kind and then by value in code-unit order. Context only: no entry carries a verdict, and none enters the record's verdict, claims or observedClaims.",
           "type": "array",
@@ -119,6 +120,7 @@
             "readerClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "advisory": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "observedClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "sessionLogVerdict": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "sourceComparison": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
           }
         },
@@ -136,6 +138,14 @@
           "properties": {
             "digests": { "required": ["observedClaims"] },
             "evidence": { "required": ["sessionLogs"] }
+          }
+        },
+        "sessionLogVerdict": {
+          "required": ["observedClaims"],
+          "properties": {
+            "digests": { "required": ["sessionLogVerdict"] },
+            "evidence": { "required": ["sessionLogs"] },
+            "block": { "properties": { "status": { "const": "missing" } } }
           }
         },
         "sourceComparison": {
@@ -597,7 +607,7 @@
       ]
     },
     "observedClaim": {
-      "description": "D.17.4: a claim observed in a session log, and its check. pass or unverifiable, never fail.",
+      "description": "D.17.4: a claim observed in a session log, and its check. pass or unverifiable, and fail only for a commit_produced with commit_not_in_pull_request (D.17.9).",
       "type": "object",
       "required": ["id", "kind", "sessionId", "eventId", "value", "verdict"],
       "additionalProperties": false,
@@ -613,12 +623,58 @@
           "description": "file_written: the repository path, or null for an unmapped one. command_run: the command's class. commit_produced: the commit as the log gives it, or null for a form that is not 40 or 64 hex.",
           "oneOf": [{ "type": "string" }, { "type": "null" }]
         },
-        "verdict": { "enum": ["pass", "unverifiable"] },
+        "verdict": { "enum": ["pass", "fail", "unverifiable"] },
         "reason": { "$ref": "#/$defs/observedReason" }
       },
       "if": { "properties": { "verdict": { "const": "pass" } } },
       "then": { "not": { "required": ["reason"] } },
-      "else": { "required": ["reason"] }
+      "else": { "required": ["reason"] },
+      "allOf": [
+        {
+          "if": { "properties": { "verdict": { "const": "fail" } }, "required": ["verdict"] },
+          "then": {
+            "properties": {
+              "kind": { "const": "commit_produced" },
+              "reason": { "const": "commit_not_in_pull_request" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "reason": { "const": "commit_not_in_pull_request" } },
+            "required": ["reason"]
+          },
+          "then": { "properties": { "verdict": { "const": "fail" } } }
+        }
+      ]
+    },
+    "sessionLogVerdict": {
+      "description": "D.17.9: the verdict of a pull request with session logs and no block, from the logs an adapter read. The record's verdict equals its verdict. reasons is sorted in code-unit order, each reason once, and empty on pass.",
+      "type": "object",
+      "required": ["verdict", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "verdict": { "$ref": "record-0.1.schema.json#/$defs/verdict" },
+        "reasons": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^(?:head_not_in_session_logs|commit_not_in_pull_request|commit_format_differs|evidence_field_unpopulated:pullRequestCommits|source_unreadable:pull_request_commits)$"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "verdict": { "const": "pass" } } },
+          "then": { "properties": { "reasons": { "maxItems": 0 } } },
+          "else": { "properties": { "reasons": { "minItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "verdict": { "const": "fail" } } },
+          "then": { "properties": { "reasons": { "const": ["commit_not_in_pull_request"] } } }
+        }
+      ]
     },
     "sourceComparison": {
       "description": "D.17.8: one difference between a found block and the session logs. No verdict. value is the path for declared_not_written and written_not_declared, the reason the pull request's file list was not read in full for files_not_read, the block's head commit for head_not_in_logs, and null for tests_declared_no_test_command.",
