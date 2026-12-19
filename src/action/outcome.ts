@@ -15,7 +15,7 @@ import {
   testCountLine,
 } from '../advisory/present.js';
 import type { Block, Claim, Evidence, Verdict } from '../check/types.js';
-import { contextFlags, contextText } from '../cli/context.js';
+import { contextFlags, contextText, sessionLogVerdictLine } from '../cli/context.js';
 import { VERDICT_LIMITS } from '../cli/limits.js';
 import type { DunstanRecord } from '../record/build.js';
 import { type RemedyContext, remedyFor } from '../remedy/remedies.js';
@@ -78,6 +78,11 @@ function code(value: unknown): string {
 // The title states the gate's verdict only. No advisory enters it (spec D.11.8, item 6).
 export function titleFor(record: DunstanRecord): string {
   const p = record.predicate;
+  // DRAFT D.17.9: no block, and the verdict came from the session logs.
+  if (p.sessionLogVerdict !== undefined) {
+    const line = sessionLogVerdictLine(record).replace('no handback block:', 'no handback block,');
+    return `${p.verdict}: ${line}`.slice(0, 250);
+  }
   if (p.block.status !== 'found') return `${p.verdict}: ${p.block.reason}`;
   const total = p.claims.length;
   if (p.verdict === 'pass') return `pass: ${total} of ${total} claims hold`;

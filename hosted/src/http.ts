@@ -27,10 +27,13 @@ export function errorResponse(e: HttpError): Response {
   return json({ error: { code: e.code, message: e.message, ...e.details } }, e.status);
 }
 
+export function tooLarge(limit: number): HttpError {
+  return new HttpError(413, 'too_large', `the body is over ${limit} bytes`);
+}
+
 // The request body as text, refusing more than `limit` bytes as soon as it is past them.
 export async function readBody(request: Request, limit: number): Promise<string> {
-  const tooLarge = () => new HttpError(413, 'too_large', `the body is over ${limit} bytes`);
-  if (Number(request.headers.get('content-length') ?? '0') > limit) throw tooLarge();
+  if (Number(request.headers.get('content-length') ?? '0') > limit) throw tooLarge(limit);
   const chunks: Uint8Array[] = [];
   let size = 0;
   if (request.body !== null) {
@@ -39,7 +42,7 @@ export async function readBody(request: Request, limit: number): Promise<string>
       size += chunk.value.length;
       if (size > limit) {
         await reader.cancel();
-        throw tooLarge();
+        throw tooLarge(limit);
       }
       chunks.push(chunk.value);
     }

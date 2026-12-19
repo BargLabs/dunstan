@@ -3,7 +3,7 @@
 // recorded responses that carry author and committer names and emails, diff patches and file URLs;
 // none of them reaches the record, the stored object or the response.
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GitHubClient } from '../../src/evidence/http.js';
 import { checkPullRequest, githubReaders } from '../../src/pipeline/check-pull-request.js';
 import { serializeRecord } from '../../src/record/build.js';
@@ -17,9 +17,11 @@ import {
   installationPayload,
   issueKey,
   PR,
+  postedFixtureLog,
   REPO,
   recorded,
   SCENARIO_BLOCK,
+  SESSION_LOG_ROOT,
   webhook,
 } from './support.js';
 
@@ -100,6 +102,163 @@ describe('what the hosted tier keeps', () => {
       'record',
       'signature',
     ]);
+  });
+});
+
+// Session logs posted inline (DRAFT 0.2.0, D.17): the raw log, its base64 form, the
+// sessionLogRoot value and the uri's query string reach no stored object, no D1 row, no response
+// (but for the record's own members) and no console line, on success and on every refusal. The
+// record keeps each log's sha256, session ids, tool event classes, written paths and counts.
+describe('what the hosted tier keeps of a session log', () => {
+  const ROOT_VALUE = SESSION_LOG_ROOT;
+  const QUERY = 'sig=QUERYSECRET-7f3a';
+  const commands = postedFixtureLog(
+    'cursor-commands.json',
+    `https://logs.example.com/runs/812/cursor-commands.json?${QUERY}`,
+  );
+  const prose = postedFixtureLog('cursor-prose.json', `cursor-prose.json?${QUERY}`);
+  const events = postedFixtureLog('cursor-write-events.json', `events.json?${QUERY}`);
+  const PROMPT = 'I changed src/a.ts and all tests pass';
+  const needles = [
+    'abc123',
+    PROMPT,
+    'all tests pass in',
+    '/home/dev',
+    ROOT_VALUE,
+    'QUERYSECRET',
+    'logs.example.com',
+    commands.bytes,
+    prose.bytes,
+    events.bytes,
+    // A stretch of each base64 form, in case a part of one is written.
+    commands.bytes.slice(40, 80),
+    prose.bytes.slice(40, 80),
+    events.bytes.slice(40, 80),
+  ];
+
+  let env: Emulated;
+  let key: string;
+  beforeAll(async () => {
+    env = await emulators();
+    const deps = { checker: CHECKER, network: fakeNetwork().fetch, now: () => new Date() };
+    await handle(await webhook('installation', installationPayload('created')), env.env, deps);
+    key = await issueKey(env.env.DB);
+  });
+  afterAll(async () => {
+    await env.mf.dispose();
+  });
+
+  // Everything the request left: the response text, every stored object, every D1 row and every
+  // console call made while it ran.
+  async function traces(
+    body: unknown,
+  ): Promise<{ status: number; response: string; kept: string[] }> {
+    const logged: unknown[][] = [];
+    const spies = (['log', 'error', 'warn', 'info', 'debug'] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation((...args: unknown[]) => {
+        logged.push(args);
+      }),
+    );
+    let answer: Response;
+    try {
+      const deps = { checker: CHECKER, network: fakeNetwork().fetch, now: () => new Date() };
+      answer = await handle(checkRequest(key, body), env.env, deps);
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
+    const listed = await env.env.RECORDS.list();
+    const objects = await Promise.all(
+      listed.objects.map(
+        async (o) => `${o.key} ${(await (await env.env.RECORDS.get(o.key))?.text()) ?? ''}`,
+      ),
+    );
+    const tables = await env.env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'",
+    ).all<{ name: string }>();
+    const rows: string[] = [];
+    for (const { name } of tables.results) {
+      const all = await env.env.DB.prepare(`SELECT * FROM ${name}`).all();
+      rows.push(`${name} ${JSON.stringify(all.results)}`);
+    }
+    expect(tables.results.map((t) => t.name)).toEqual(
+      expect.arrayContaining(['installations', 'api_keys', 'claim_meter_prs', 'free_cap_leases']),
+    );
+    return {
+      status: answer.status,
+      response: await answer.text(),
+      kept: [...objects, ...rows, ...logged.map((args) => args.map(String).join(' '))],
+    };
+  }
+
+  function expectNone(where: string[], label: string) {
+    for (const text of where)
+      for (const needle of needles) expect(text, label).not.toContain(needle);
+  }
+
+  it('keeps none of it from a check that succeeds, and keeps the extracted fields', async () => {
+    const { status, response, kept } = await traces({
+      repository: REPO,
+      pullRequest: PR,
+      block: SCENARIO_BLOCK,
+      sessionLogs: [commands, prose],
+      sessionLogRoot: ROOT_VALUE,
+    });
+    expect(status).toBe(200);
+    expect(kept.some((k) => k.startsWith('records/'))).toBe(true);
+    expectNone(kept, 'stored, a D1 row or logged');
+    expectNone([response], 'the response');
+    const record = JSON.parse(JSON.parse(response).record);
+    const logs = record.predicate.evidence.sessionLogs;
+    expect(logs.map((l: { sha256: string }) => l.sha256)).toEqual([commands.sha256, prose.sha256]);
+    // The shell command is kept as its class, never its text; the write as its repository path.
+    const kinds = logs[0].events.map((e: Record<string, unknown>) =>
+      Object.keys(e).sort().join(','),
+    );
+    expect(kinds.length).toBeGreaterThan(0);
+    expect(JSON.stringify(logs)).toContain('src/a.ts');
+    expect(JSON.stringify(logs)).not.toContain('pnpm test');
+    expect(JSON.stringify(logs)).not.toContain('curl');
+  });
+
+  for (const [name, sessionLogs, status] of [
+    ['a digest mismatch', [commands, { ...prose, sha256: commands.sha256 }], 400],
+    ['an unreadable log', [commands, events], 400],
+    ['a shape refusal', [commands, { ...prose, extra: 1 }], 400],
+  ] as const) {
+    it(`keeps none of it from ${name}`, async () => {
+      const {
+        status: got,
+        response,
+        kept,
+      } = await traces({
+        repository: REPO,
+        pullRequest: PR + 1,
+        block: SCENARIO_BLOCK,
+        sessionLogs,
+        sessionLogRoot: ROOT_VALUE,
+      });
+      expect(got).toBe(status);
+      expectNone(kept, 'stored, a D1 row or logged');
+      expectNone([response], 'the response');
+    });
+  }
+
+  it('keeps none of it from a 413', async () => {
+    const padded = {
+      repository: REPO,
+      pullRequest: PR + 1,
+      report: 'x'.repeat(17 * 1024 * 1024),
+      sessionLogs: [commands, prose],
+      sessionLogRoot: ROOT_VALUE,
+    };
+    const { status, response, kept } = await traces(padded);
+    expect(status).toBe(413);
+    expectNone(kept, 'stored, a D1 row or logged');
+    expectNone([response], 'the response');
+    const besides = await traces({ ...padded, report: 'x'.repeat(1024 * 1024 + 1) });
+    expect(besides.status).toBe(413);
+    expectNone(besides.kept, 'stored, a D1 row or logged');
+    expectNone([besides.response], 'the response');
   });
 });
 

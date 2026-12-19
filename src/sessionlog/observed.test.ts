@@ -1,6 +1,7 @@
 // Observed claims (DRAFT 0.2.0, spec D.17.4): each kind's check, with each of its reasons. The
-// verdict is `pass` or `unverifiable`, never `fail`: a log is a statement about the session, not
-// about the pull request.
+// verdict is `pass` or `unverifiable`, and `fail` only for a 40-hex commit a log names that a fully
+// read commit list lacks (D.17.9): a log is a statement about the session, not about the pull
+// request, but a commit it says the session produced is one the pull request must hold.
 
 import { describe, expect, it } from 'vitest';
 import type { Evidence, ObservedClaim, SessionLogEntry, SessionLogEvent } from '../check/types.js';
@@ -105,7 +106,7 @@ describe('commit_produced', () => {
     expect(one(withCommit(OTHER, { pullRequestCommits: commits })).verdict).toBe('pass');
   });
 
-  it("is unverifiable, commit_not_in_pull_request, when it is not one of the pull request's commits", () => {
+  it("fails, commit_not_in_pull_request, when it is not one of the pull request's commits, read in full", () => {
     const commits = {
       status: 'ok' as const,
       baseRef: 'main',
@@ -113,7 +114,7 @@ describe('commit_produced', () => {
       commits: [HEAD],
     };
     expect(one(withCommit(OTHER, { pullRequestCommits: commits }))).toMatchObject({
-      verdict: 'unverifiable',
+      verdict: 'fail',
       reason: 'commit_not_in_pull_request',
     });
   });
@@ -264,7 +265,7 @@ describe('command_run', () => {
   });
 });
 
-describe('the order, and never a fail', () => {
+describe('the order, and no fail where every commit is in the pull request', () => {
   it('in log order, then timeline order, each log its commits after its events', () => {
     const second = { ...entry([write('x1', 'src/a.ts')], [HEAD]), sessionId: 'session-2' };
     const claims = observedClaims(

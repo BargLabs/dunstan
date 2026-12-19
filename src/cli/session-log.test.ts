@@ -239,7 +239,7 @@ describe('dunstan check --session-log', () => {
     expect(on.record?.predicate.rerun.online).not.toContain('--session-log-root');
   });
 
-  it('with no block, the verdict is unverifiable (block_missing), and the observed claims are there', async () => {
+  it('with no block, the verdict comes from the log (D.17.9): unverifiable here, the block missing, and the observed claims are there', async () => {
     const on = await check([...logArgs('cursor-write.json'), '--session-log-root', ROOT], {
       pr: basePullRequest({ body: 'I changed src/a.ts and all tests pass.', changed_files: 2 }),
     });
@@ -254,6 +254,10 @@ describe('dunstan check --session-log', () => {
       'evidence_field_unpopulated:files',
       'commit_format_differs',
     ]);
+    expect(on.record?.predicate).toHaveProperty('sessionLogVerdict', {
+      verdict: 'unverifiable',
+      reasons: ['commit_format_differs', 'head_not_in_session_logs'],
+    });
     expect(validateDraftRecord(on.record)).toEqual([]);
     expect(on.verified).toBe(0);
   });
@@ -292,8 +296,11 @@ describe('dunstan check --session-log', () => {
       expect(on.record?.predicate.observedClaims?.map((c) => [c.verdict, c.reason])).toEqual([
         ['pass', undefined],
         ['pass', undefined],
-        ['unverifiable', 'commit_not_in_pull_request'],
+        ['fail', 'commit_not_in_pull_request'],
       ]);
+      // A block is found, so the fail stays a claim row's and the block's verdict is its own (D.17.9).
+      expect(on.record?.predicate.verdict).toBe('pass');
+      expect(on.record?.predicate).not.toHaveProperty('sessionLogVerdict');
       expect(on.verified).toBe(0);
       const failed = await check(['--session-log', file], { prCommitsStatus: 404 });
       expect(failed.record?.predicate.observedClaims?.map((c) => c.reason)).toEqual([

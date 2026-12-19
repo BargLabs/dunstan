@@ -9,7 +9,7 @@
 
 import { CHECKER_NAME, CHECKER_VERSION } from '../../src/record/checker.js';
 import { SPEC_VERSION } from '../../src/spec/constants.js';
-import { authenticate, type Deps, handleCheck, recordFileName, rerunOf } from './check.js';
+import { authenticate, type Deps, handleCheck, recordFileName, rerunOfStored } from './check.js';
 import type { Env, ScheduledContext } from './env.js';
 import { installationExists } from './github-app.js';
 import { errorResponse, HttpError, json } from './http.js';
@@ -26,7 +26,11 @@ async function handleRecord(request: Request, env: Env, deps: Deps, id: string):
   const notHeld = () => new HttpError(404, 'not_found', 'no record with that id is held');
   if (found === null) throw notHeld();
   const record = JSON.parse(found.stored.record) as {
-    predicate: { subject: { repository: string; pullRequest: number } };
+    predicate: {
+      subject: { repository: string; pullRequest: number };
+      rerun?: { online?: unknown };
+      evidence?: { sessionLogs?: unknown };
+    };
   };
   const subject = record.predicate.subject;
   // A key bound to one repository reads that repository's records only; another's is not held for it.
@@ -37,7 +41,7 @@ async function handleRecord(request: Request, env: Env, deps: Deps, id: string):
     id,
     record: found.stored.record,
     signature: found.stored.signature,
-    rerun: rerunOf(recordFileName(subject.repository, subject.pullRequest)),
+    rerun: rerunOfStored(recordFileName(subject.repository, subject.pullRequest), record.predicate),
     expiresAt: found.expiresAt.toISOString(),
   });
 }

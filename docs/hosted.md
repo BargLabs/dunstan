@@ -50,8 +50,11 @@ four: no record is made and nothing is counted. A record made before the label w
 counts if the pull request merges. Commit messages are not read yet.
 
 **What counts.** One change is one merged pull request with at least one record that checked a
-claim, counted once in the UTC month of its merge, however many records it has. A record that
-checked no claim (no block) is free.
+claim, counted once in the UTC month of its merge, however many records it has. A record checked a
+claim when it has claim rows from a block, or when it has no block, its verdict came from session
+logs (DRAFT, spec D.17.9), and the logs gave at least one commit or written file. A record with no
+block and no session logs is free, and so is one whose session logs gave only commands. The test
+`hosted/test/meter-checked-claim.test.ts` proves each case.
 
 **The Free limit.** A pull request takes one of the month's 20 slots from its first claim check. It
 holds that slot until its merge is read, across months and even while closed (it can be reopened);
@@ -84,6 +87,14 @@ request the Worker makes is checked against it before it is sent, and a request 
 entry is refused. Two redirects are followed, and no other: an artifact download's, to Actions
 storage, without the token; and an issue read's, which GitHub sends for an issue transferred to
 another repository, only to another issue on the API, written in full with no query.
+
+Session logs posted with a check ([below](#session-logs-draft-020-spec-d17)) are read from the
+request body only. The Worker requests nothing for them and never fetches a log's `uri`; the
+allowlist above is unchanged (`hosted/test/worker.test.ts`, "checks a pull request with a session
+log posted inline, fetching nothing for it"). A log is read by the same extractor as `dunstan check
+--session-log` (`src/sessionlog/extract.ts`, unchanged): tool events only, by fixed rules, with no
+model, so the hosted record is the one `dunstan check --session-log` writes
+(`hosted/test/parity.test.ts`, "hosted parity with dunstan check --session-log").
 
 ### Artifact size
 
@@ -154,6 +165,19 @@ GitHub answer. It carries no file contents and no report text: the report's SHA-
 author names and emails never enter it. A GitHub login can appear only where the block itself names
 one.
 
+A raw session log is never stored, logged or returned: not its bytes, not their base64 form, not
+the `sessionLogRoot` value and not the `uri` (of which only the file name in its last path segment
+is used, in `rerun`), on a check that succeeds and on a digest mismatch, an unreadable log or a
+`413` (`hosted/test/privacy.test.ts`, "what the hosted tier keeps of a session log"; the Worker's
+one error line is held to its form with a log in the request by `hosted/test/logging.test.ts`). The
+stored record keeps, for each log, its SHA-256, its session id and parent session id, the harness,
+agent and model names it gives, each tool event's id, tool name and class (a shell command as its
+class and the rule that matched, never the command), each written path relative to the repository
+root (a path outside the root as `null`, never its value), the commits it names, and its counts.
+It keeps no prompt, no response, no command string and no file contents
+(`hosted/test/privacy.test.ts`, "keeps none of it from a check that succeeds, and keeps the
+extracted fields").
+
 - **Retention 0** returns the record and stores nothing.
 - **Expiry.** A record past its installation's retention is never served, the daily sweep deletes
   it, and a lifecycle rule on the bucket deletes anything older than 90 days whatever the Worker
@@ -216,6 +240,69 @@ The answer, `200`, for a pull request that was checked:
 `record` is the signed record's exact bytes (its JCS form, spec section 11), as a string; save it
 byte for byte. `id` and `expiresAt` are `null` when your retention is 0.
 
+#### Session logs (DRAFT 0.2.0, spec D.17)
+
+A request may also carry a coding agent's session logs, posted inline, and gets the record
+`dunstan check --session-log` writes from the same report, logs and evidence:
+
+```json
+{
+  "repository": "example-org/example-repo",
+  "pullRequest": 1347,
+  "report": "... the agent's report ...",
+  "sessionLogs": [
+    {
+      "uri": "https://logs.example.com/runs/812/agentic-session-log.json",
+      "sha256": "<SHA-256 of the log file's bytes, 64 lowercase hex>",
+      "bytes": "<the log file's bytes, standard base64 with padding>"
+    }
+  ],
+  "sessionLogRoot": "/home/dev/example-repo"
+}
+```
+
+- `sessionLogs` holds 1 to 8 entries, each exactly `{uri, sha256, bytes}`. `uri` is your name for
+  where the log is kept, 1 to 2000 characters; it is never fetched. `sha256` is 64 lowercase hex.
+  `bytes` is standard base64 with its padding and nothing else: another alphabet, missing or inner
+  padding, bits past the last byte or any whitespace is `400`. Each of these refusals is pinned by
+  `hosted/test/session-logs.test.ts` ("each shape refusal is 400 bad_request").
+- `sessionLogRoot` is `--session-log-root`: an absolute path, given only with `sessionLogs`, or
+  `400`. The record names it as `--session-log-root <root>`, without its value
+  (`hosted/test/session-logs.test.ts`, "builds the CLI's re-run arguments").
+- A log is at most 4 MiB decoded (`413` `session_log_too_large`). With session logs a body is read
+  up to 16 MiB, and besides the logs' `bytes` it holds at most 1 MiB, as a body without them does
+  (`413` `too_large`). That 1 MiB is measured on the body in canonical JSON with each `bytes` empty,
+  so how a client writes its JSON (`\/` for `/`, `\u` escapes, whitespace) does not change whether
+  it fits (`hosted/test/session-logs.test.ts`, "the 1 MiB besides the logs, however the body writes
+  its JSON"); a body without session logs over 1 MiB and up to 16 MiB gets the `413` it
+  always got, with the same message (`hosted/test/session-logs.test.ts`, "reads a body of up to 16
+  MiB with logs" and "answers a body over 1 MiB besides its logs with 413"; `hosted/test/api.test.ts`,
+  "answers a 1.5 MiB body without session logs with 413"). A body over 16 MiB is refused before it
+  is read as JSON, so its `413` names the 16 MiB limit, with or without logs
+  (`hosted/test/api.test.ts`, "answers a body over 16 MiB without session logs with 413").
+- The checks run in this order, before GitHub is read and before selection: each entry's shape,
+  each log's decoded size, its SHA-256 against `sha256` (`400` `session_log_digest_mismatch`,
+  naming the entry's index and nothing of its bytes), then the extractor (`400`
+  `session_log_unreadable`, with the index and the extractor's message, such as a log with no
+  `timeline` array, which is refused and never read as an empty session). A refused request gets no
+  verdict, no record, no ledger row and no slot (`hosted/test/session-logs.test.ts`, "size, digest
+  and the extractor, in that order" and "answers a digest mismatch with no GitHub read, no ledger
+  row, no lease and no stored object").
+- `rerun` then also holds `sessionLogs`: the file names, in order, to keep the logs under beside the
+  record for `dunstan rerun`, and `rerun.online` is the record's own re-run command, which names
+  them. A log's name is the last path segment of its `uri` when that segment is 1 to 100 of
+  `A-Z a-z 0-9 . _ -` (never a query, a host or a directory), else `session-log-<n>.json`, counting
+  from 1; so is a name an earlier log already took, case ignored, as a case-insensitive disk
+  compares names (`hosted/test/session-logs.test.ts`, "a log's local name and the re-run
+  arguments"). `GET /v0.1/records/:id` answers the same `rerun`
+  (`hosted/test/session-logs.test.ts`, "checks a pull request with two linked logs and no block,
+  and names the files to keep").
+- Observed claims and the comparison with the block are written outside the verdict, as
+  `dunstan check --session-log` writes them: with or without the logs, the verdict, the claim rows
+  and `digests.claims` are the same (`hosted/test/parity.test.ts`, "hosted parity with dunstan
+  check --session-log"). A request without session logs is answered, stored and counted byte for
+  byte as before (`hosted/test/no-session-logs.test.ts`).
+
 For a pull request the service does not check (see [Plans](#plans)), the answer is also `200`, with
 no verdict and no record, and nothing is counted:
 
@@ -242,7 +329,8 @@ compared without regard to case; on a paid plan a key works for every repository
 installation), `404` a repository or pull request the installation cannot read, `409` a pull
 request that moved while it was checked and again when checked once more (`pull_request_moved`,
 spec section 6) or another check holding this pull request or the last free slot
-(`check_in_progress`; try again shortly), `413` a body over 1 MiB, `502` GitHub did not answer,
+(`check_in_progress`; try again shortly), `413` a body over 1 MiB (with session logs, above: a body
+over 16 MiB, over 1 MiB besides its logs, or a log over 4 MiB), `502` GitHub did not answer,
 `503` GitHub did not answer a read the plan needs (`selection_unavailable`,
 `meter_reconciliation_unavailable`) or the check outlasted its slot (`check_lease_lost`); try again,
 `500` anything else.
@@ -307,6 +395,11 @@ it is what checks the verdict. The signing key is listed in
 [`docs/security/record-signers`](security/record-signers), and a revoked key would be listed in
 [`docs/security/record-revocations`](security/record-revocations) (empty; pass it to
 `ssh-keygen -Y verify -r` when you verify by hand).
+
+A record checked with session logs is re-run online with the same log files, under the names
+`rerun.sessionLogs` gives, as its `rerun.online` command names them (`--session-log-root` takes the
+root again if one was given); offline, `dunstan verify` needs no log
+(`hosted/test/parity.test.ts`, "two logs linked by parentSessionId, through the recorded GitHub").
 
 ## Legal texts
 

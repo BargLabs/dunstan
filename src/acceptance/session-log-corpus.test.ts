@@ -1,12 +1,16 @@
-// No verdict change on the corpus (DRAFT 0.2.0, spec D.17): every preregistered fixture, planted and
+// The corpus with a session log (DRAFT 0.2.0, spec D.17): every preregistered fixture, planted and
 // control, is built once as `dunstan check` builds it and once with a session log in its evidence.
 // The log is the hand-made fixtures/session-logs/corpus.json, adapted to the fixture: it writes the
 // fixture's first changed file (src/a.ts where the fixture lists none) and a file outside the pull
-// request, runs `pnpm test`, and names the fixture's head as the commit it produced. The verdict, the
-// block, the subject entries the record had, every claim row and `digests.claims` are the same; the
-// records differ only in `evidence.sessionLogs`, the session log's subject entry, `observedClaims`
-// and its digest, `sourceComparison` and its digest (D.17.8, for a found block only), the DRAFT marker (predicateType and spec) and the evidence digest. With a log the
-// record validates against the DRAFT schema and verifies offline.
+// request, runs `pnpm test`, and names the fixture's head as the commit it produced. Where a block
+// is found, or is ambiguous or invalid, the verdict is the same. Where the block is missing, the
+// verdict comes from the log (D.17.9): it names the head, so it is `pass` with no reason. The block,
+// the subject entries the record had, every claim row and `digests.claims` are the same; the records
+// differ only in `evidence.sessionLogs`, the session log's subject entry, `observedClaims` and its
+// digest, `sourceComparison` and its digest (D.17.8, for a found block only), `sessionLogVerdict`
+// and its digest with the verdict (D.17.9, for a missing block only), the DRAFT marker
+// (predicateType and spec) and the evidence digest. With a log the record validates against the DRAFT
+// schema and verifies offline.
 //
 // Without a log nothing here changes: the golden digests (acceptance.test.ts), the pinned record
 // bytes (record-bytes.test.ts) and the records under cases/ (src/__tests__/cases.test.ts) are
@@ -45,12 +49,32 @@ function withSessionLog(c: FixtureCase): FixtureCase {
   return { ...c, evidence };
 }
 
-describe('a session log changes no verdict and no claim row on the corpus', () => {
+interface SessionLogVerdict {
+  verdict: string;
+  reasons: string[];
+}
+
+describe('a session log changes no claim row on the corpus, and no verdict except where the block is missing', () => {
+  it('the corpus has fixtures with a missing block and fixtures with a found one', () => {
+    const statuses = cases.map((c) => runCase(c).predicate.block.status);
+    expect(statuses).toContain('missing');
+    expect(statuses).toContain('found');
+  });
+
   it.each(cases.map((c) => [`${c.set}/${c.name}`, c] as const))('%s', (_, c) => {
     const off = runCase(c);
     const on = runCase(withSessionLog(c));
 
-    expect(on.predicate.verdict).toBe(off.predicate.verdict);
+    const fromLogs = (on.predicate as unknown as { sessionLogVerdict?: SessionLogVerdict })
+      .sessionLogVerdict;
+    if (off.predicate.block.status === 'missing') {
+      // D.17.9: the log names the head and nothing fails, so the verdict is pass.
+      expect(fromLogs).toEqual({ verdict: 'pass', reasons: [] });
+      expect(on.predicate.verdict).toBe('pass');
+    } else {
+      expect(fromLogs).toBeUndefined();
+      expect(on.predicate.verdict).toBe(off.predicate.verdict);
+    }
     expect(on.predicate.claims).toEqual(off.predicate.claims);
     expect(on.predicate.digests.claims).toBe(off.predicate.digests.claims);
     expect(on.predicate.block).toEqual(off.predicate.block);
@@ -100,7 +124,12 @@ describe('a session log changes no verdict and no claim row on the corpus', () =
     }
 
     // Everything else is the record without it.
-    const stripped = structuredClone(on);
+    const stripped = structuredClone(on) as typeof on & {
+      predicate: { sessionLogVerdict?: unknown; digests: { sessionLogVerdict?: unknown } };
+    };
+    delete stripped.predicate.sessionLogVerdict;
+    delete stripped.predicate.digests.sessionLogVerdict;
+    stripped.predicate.verdict = off.predicate.verdict;
     delete stripped.predicate.sourceComparison;
     delete stripped.predicate.digests.sourceComparison;
     delete stripped.predicate.evidence.sessionLogs;

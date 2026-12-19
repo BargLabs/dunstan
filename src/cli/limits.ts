@@ -10,3 +10,11 @@ export const VERDICT_LIMITS: Readonly<Record<Verdict, string>> = {
   unverifiable:
     'An unverifiable verdict shows that the record cannot settle the block. It is not evidence that a claim is false, nor that it is true.',
 };
+
+// The same for a verdict that came from session logs, with no block (DRAFT D.17.9).
+export const SESSION_LOG_VERDICT_LIMITS: Readonly<Record<Verdict, string>> = {
+  pass: "A pass from session logs shows that the pull request's head is a commit the logs name, and that no commit they name was found missing from the pull request. It does not show that the change is correct, or anything the logs do not name.",
+  fail: 'A fail from session logs shows that a log names a commit the pull request does not hold. It does not show that the change itself is wrong.',
+  unverifiable:
+    'An unverifiable verdict from session logs shows that the record cannot settle the commits the logs name. It is not evidence that a claim is false, nor that it is true.',
+};

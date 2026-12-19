@@ -285,12 +285,12 @@ describe('when there is no comparison', () => {
     expect(on.verified).toBe(0);
   });
 
-  it('no block, with a log: no comparison member, and the verdict is still block_missing', async () => {
+  it('no block, with a log: no comparison member; the verdict is the logs (D.17.9) and the block missing', async () => {
     const on = await check(
       { block: null, files: files('src/a.ts') },
       logArgs('compare-differ.json'),
     );
-    expect(on.record.predicate.verdict).toBe('unverifiable');
+    expect(on.record.predicate.verdict).toBe('fail');
     expect(on.record.predicate.block).toMatchObject({ status: 'missing', reason: 'block_missing' });
     expect(on.record.predicate).not.toHaveProperty('sourceComparison');
     expect(on.record.predicate.digests).not.toHaveProperty('sourceComparison');

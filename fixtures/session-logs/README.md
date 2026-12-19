@@ -23,5 +23,8 @@ Every file here is written by hand for the tests of `src/sessionlog/` and `dunst
   second edits `src/a.ts` and runs `pnpm build` through `Bash` before a block that declares
   `action/dist/index.mjs`; the third writes a renamed file's new path; the fourth is of a harness
   with no adapter.
+- `no-block-head.json`: the log `src/cli/session-log-verdict.test.ts` checks with no block (D.17.9):
+  it writes `src/a.ts` and a file outside the pull request, runs an unclassified command and names
+  the pull request's head as the commit it produced.
 - `claude-code-transcript.jsonl`: a hand-made transcript for the converter in
   `src/sessionlog/claude-code.ts`.

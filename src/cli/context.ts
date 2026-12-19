@@ -19,12 +19,14 @@
 //
 // With session logs (DRAFT 0.2.0, D.17), how many observed claims each session has and how many the
 // pull request holds. Printed after the verdict, by sessionLogContextLines. And where the block and
-// the logs differ (D.17.8), printed after those lines, by sourceComparisonContextLines.
+// the logs differ (D.17.8), printed after those lines, by sourceComparisonContextLines. With no block,
+// the verdict comes from the logs (D.17.9), and sessionLogVerdictLine says so under the verdict.
 
 import { isTestPath } from '../check/test-paths.js';
 import type { CountedRuns, FileEntry, JunitRecord } from '../check/types.js';
 import type { DunstanRecord } from '../record/build.js';
 import { sourceComparisonLines } from '../sessionlog/compare.js';
+import { sessionLogsRead } from '../sessionlog/verdict.js';
 
 export const WORKFLOW_DIR = '.github/workflows/';
 
@@ -199,11 +201,15 @@ export function sessionLogContextLines(record: DunstanRecord): string[] {
     const prefix = `/sessionLogs/${i}/`;
     const mine = observed.filter((c) => c.id.slice(c.id.indexOf(':') + 1).startsWith(prefix));
     const passed = mine.filter((c) => c.verdict === 'pass').length;
+    // D.17.9: a commit a fully read commit list lacks is a fail, counted apart.
+    const failed = mine.filter((c) => c.verdict === 'fail').length;
     const reasons = new Map<string, number>();
     for (const c of mine) {
-      if (c.verdict !== 'pass') reasons.set(c.reason ?? '', (reasons.get(c.reason ?? '') ?? 0) + 1);
+      if (c.verdict === 'unverifiable') {
+        reasons.set(c.reason ?? '', (reasons.get(c.reason ?? '') ?? 0) + 1);
+      }
     }
-    const unverifiable = mine.length - passed;
+    const unverifiable = mine.length - passed - failed;
     const byReason = [...reasons.keys()]
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
       .map((r) => `${r}: ${reasons.get(r)}`)
@@ -212,10 +218,25 @@ export function sessionLogContextLines(record: DunstanRecord): string[] {
       log.provider.harness === null ? 'no harness named' : printable(log.provider.harness);
     return (
       `session ${printable(log.sessionId.slice(0, 8))} (${harness}): ${mine.length} observed claims; ` +
-      `${passed} in the pull request, ${unverifiable} unverifiable` +
+      `${passed} in the pull request, ` +
+      (failed === 0 ? '' : `${failed} not in the pull request (commit_not_in_pull_request), `) +
+      `${unverifiable} unverifiable` +
       (unverifiable === 0 ? '' : ` (${byReason})`)
     );
   });
+}
+
+// DRAFT D.17.9: the line under the verdict of a record with no block whose verdict came from the
+// session logs: how many logs an adapter read, and the reasons when it is not a pass.
+export function sessionLogVerdictLine(record: DunstanRecord): string {
+  const fromLogs = record.predicate.sessionLogVerdict;
+  const n = sessionLogsRead(record.predicate.evidence);
+  const logs = `${n} session ${n === 1 ? 'log' : 'logs'}`;
+  const reasons =
+    fromLogs === undefined || fromLogs.reasons.length === 0
+      ? ''
+      : ` (${fromLogs.reasons.map(printable).join(', ')})`;
+  return `no handback block: verdict from ${logs}${reasons}`;
 }
 
 // With a block compared with session logs (DRAFT 0.2.0, D.17.8): one line per entry, at most 20, then

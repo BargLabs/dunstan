@@ -1,0 +1,55 @@
+{
+  "sessionId": "4ead4ead-0000-4111-8222-333344445555",
+  "affectedEntities": [{ "gitCommit": "a11ce5e0c0ffee00d00dfeed0000111122223333" }],
+  "provider": {
+    "harness": { "name": "cursor" },
+    "agent": { "name": "example-agent" },
+    "models": [{ "name": "example-model" }]
+  },
+  "timeline": [
+    {
+      "eventId": "h1",
+      "event": "beforeSubmitPrompt",
+      "ts": "2026-12-19T09:00:00Z",
+      "prompt": "Change src/a.ts and commit"
+    },
+    {
+      "eventId": "h2",
+      "event": "postToolUse",
+      "ts": "2026-12-19T09:00:01Z",
+      "tool_name": "Write",
+      "tool_use_id": "w1",
+      "tool_input": { "file_path": "/home/dev/example-repo/src/a.ts" }
+    },
+    {
+      "eventId": "h3",
+      "event": "postToolUse",
+      "ts": "2026-12-19T09:00:02Z",
+      "tool_name": "Write",
+      "tool_use_id": "w2",
+      "tool_input": { "file_path": "/home/dev/example-repo/docs/scratch.md" }
+    },
+    {
+      "eventId": "h4",
+      "event": "preToolUse",
+      "ts": "2026-12-19T09:00:03Z",
+      "tool_name": "Shell",
+      "tool_use_id": "s1",
+      "tool_input": { "command": "make tidy" }
+    },
+    {
+      "eventId": "h5",
+      "event": "postToolUse",
+      "ts": "2026-12-19T09:00:04Z",
+      "tool_name": "Shell",
+      "tool_use_id": "s1",
+      "exit_code": 0
+    },
+    {
+      "eventId": "h6",
+      "event": "afterAgentResponse",
+      "ts": "2026-12-19T09:00:05Z",
+      "text": "Changed src/a.ts and committed it."
+    }
+  ]
+}

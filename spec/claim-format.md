@@ -812,7 +812,8 @@ pull request holds, and why the rest are unverifiable. After those lines, where 
 the logs differ (D.17.8): a declared file no write tool in the logs wrote, a written pull request
 file the block did not declare, a pull request file list not read in full, a declared local test run
 with no test command in any log, and a declared head no log names. A missing event is not proof that something did not happen, so none of these is a
-claim row or a verdict.
+claim row or a verdict. One thing about session logs is not context: with no block, a DRAFT record's
+verdict comes from its logs (D.17.9), and a line under the verdict says so.
 
 ## 9. The record
 
@@ -1038,11 +1039,13 @@ against the schemas and check each record's block, report and claim and evidence
 | `source_unreadable:<kind>` | unverifiable | The source errored. |
 
 **DRAFT reasons.** Not part of 0.1: no claim row gives them, and a 0.1 record never carries them.
-An observed claim (DRAFT D.17.4) gives them, in a DRAFT record only, with its verdict.
+An observed claim (DRAFT D.17.4) gives them, in a DRAFT record only, with its verdict, and a
+session-log verdict (D.17.9) carries them as its reasons.
 
 | Reason | Verdict | Meaning |
 | --- | --- | --- |
-| `commit_not_in_pull_request` | unverifiable | DRAFT (D.17.4): the commit a session log names is neither the head nor one of the pull request's commits. |
+| `commit_not_in_pull_request` | fail | DRAFT (D.17.4, D.17.9): the commit a session log names is neither the head nor one of the pull request's commits, read in full. |
+| `head_not_in_session_logs` | unverifiable | DRAFT (D.17.9): no block, and the pull request's head is not among the 40-hex commits of the session logs an adapter read. |
 | `commit_format_differs` | unverifiable | DRAFT (D.17.4): the commit a session log names is not 40 hex (64 hex, or another form). |
 | `path_not_in_pull_request` | unverifiable | DRAFT (D.17.4): a path a session's tool wrote is not among the pull request's complete changed files. |
 | `write_not_completed` | unverifiable | DRAFT (D.17.4): the write has a `preToolUse` and no `postToolUse`. |
@@ -1782,9 +1785,9 @@ An observed claim (DRAFT D.17.4) gives them, in a DRAFT record only, with its ve
 > 0.1.4. Sections 1 to 17, `handback-block-0.1.schema.json`, `record-0.1.schema.json` and every 0.1
 > verdict stand as written. A 0.1.4 checker ignores this section. The key words of section 1 are
 > used here to say what 0.2.0 would require if it is adopted. Until then they bind nothing. Open
-> questions are in D.10, D.11.8, D.15 and D.17.7. The reference implementations are
-> `src/retrieval/`, `src/advisory/` and `src/sessionlog/`, and the rationale is in
-> `docs/retrieval.md` and `docs/advisory.md`.
+> questions are in D.10, D.11.8 and D.15; the rulings on D.17 are in D.17.7. The reference
+> implementations are `src/retrieval/`, `src/advisory/` and `src/sessionlog/`, and the rationale
+> is in `docs/retrieval.md` and `docs/advisory.md`.
 
 ### D.1 Scope
 
@@ -1808,7 +1811,9 @@ present. The evidence gains `items`, and so `digests.evidence` covers it. With s
 the predicate gains `observedClaims` and `digests.observedClaims`, the evidence `sessionLogs` and
 `pullRequestCommits`, and the statement one subject entry per log after the 0.1 entries. With a
 found block and a log a supported adapter read, the predicate also gains `sourceComparison` and
-`digests.sourceComparison` (D.17.8).
+`digests.sourceComparison` (D.17.8). With a missing block and a log a supported adapter read, it
+gains `sessionLogVerdict` and `digests.sessionLogVerdict` instead, and its `verdict` is the logs'
+(D.17.9).
 
 ### D.3 Record items
 
@@ -2408,6 +2413,33 @@ nothing is at that path at the head.
    unchanged.
 
 ### D.12 Changes to this draft
+
+- **2026-12-19.** D.17.9, a pull request with session logs and no block, by the operator's ruling
+  of 2026-12-19 (Q session-log-no-block-verdict). It supersedes the rulings of 2026-12-17 and
+  2026-12-18 for this case. With `--session-log`, a missing block and at least one log a supported
+  adapter read, the predicate gains `sessionLogVerdict`, `{verdict, reasons}`, with
+  `digests.sessionLogVerdict`, and `predicate.verdict` is its verdict. That verdict is `fail` when a
+  log names a 40-hex commit the pull request's commit list, read in full, lacks. It is `pass` when
+  nothing fails and the head is among the logs' 40-hex commits. Otherwise it is `unverifiable`,
+  with the reasons. A `commit_produced` claim with `commit_not_in_pull_request` is now `fail` in
+  every record with logs (D.17.4). With a block the claim row reads `fail`, and the block's
+  verdict, claim rows and `digests.claims` are unchanged (D.17.7 item 2). A record with a block, a
+  record whose logs no adapter read, every 0.1 record and every record written without
+  `--session-log` are written as before. D.17.1, D.17.4 and D.17.7 items 1 and 2 are amended, D.2
+  names the member, section 8.3 points to it, and section 16 gains one DRAFT reason,
+  `head_not_in_session_logs`, and lists `commit_not_in_pull_request` as `fail`. The DRAFT schema
+  gains `sessionLogVerdict` (a predicate member and a `$defs` entry) and
+  `digests.sessionLogVerdict`, and lets an observed claim be `fail` for that one reason. Reference
+  implementation: `src/sessionlog/verdict.ts` and `dunstan check --session-log`, and a hosted check
+  with session logs, which writes the same record. A hosted record whose verdict came from logs
+  with a commit or a written path counts as one that checked a claim (`docs/hosted.md`).
+
+- **2026-12-19.** D.17.7 item 4, by the operator's ruling of 2026-12-19: a hosted check takes
+  session logs posted inline, each log's bytes with their SHA-256 and a uri that is never fetched,
+  and refuses a log whose bytes do not match its digest. D.17.1 no longer excludes a hosted check,
+  and D.17.5 says how a hosted record names each log in its online re-run command. The record, the
+  schema and every check are unchanged: a hosted check with logs writes the record `dunstan check
+  --session-log` writes.
 
 - **2026-12-18.** D.17.8, comparing a block with session logs. With `--session-log`, a found block
   and at least one log a supported adapter read, the predicate gains `sourceComparison`, where the
@@ -3095,8 +3127,8 @@ an `Agent-Logs-Url` gives. Never a commit message.
 
 ### D.17 Observed claims from session logs
 
-This subsection is DRAFT, as is everything under DRAFT 0.2.0. It adds no claim row and changes no
-verdict.
+This subsection is DRAFT, as is everything under DRAFT 0.2.0. It adds no claim row, and changes a
+verdict only as D.17.9 gives: a report with session logs and no block.
 
 #### D.17.1 Scope
 
@@ -3114,12 +3146,13 @@ file, one file per session. What it finds there are **observed claims**: what th
 wrote, ran and committed, each checked against the record. They are information for whoever reads
 the record:
 
-- Observed claims MUST NOT enter `predicate.verdict` or `predicate.claims`. A report with no block
-  stays `unverifiable` (`block_missing`) whatever its logs show, and a block's verdict is the same
-  with or without them.
-- No observed claim is `fail` (D.17.4).
+- Observed claims MUST NOT enter `predicate.verdict` or `predicate.claims`, except as D.17.9
+  gives: a report with no block and a log a supported adapter read gets its verdict from the logs.
+  A block's verdict is the same with or without them.
+- No observed claim is `fail` except `commit_produced` with `commit_not_in_pull_request` (D.17.9).
 
-GitHub only in this draft, and the CLI only: no Action input, MCP tool option or hosted read.
+GitHub only in this draft. The CLI reads each log from a file; a hosted check takes each log posted
+inline with its SHA-256 and never fetches one (D.17.7, item 4). No Action input or MCP tool option.
 
 #### D.17.2 Extraction
 
@@ -3222,16 +3255,18 @@ unmapped), the command's class, or the commit as recorded. As in section 7.1, a 
 
 #### D.17.4 Kinds and checks
 
-The verdict is `pass` or `unverifiable`, never `fail`. A log is a statement about the session, not
-about the pull request, so a claim the pull request does not hold does not contradict it: a file
-written and then deleted, or written outside the change, is ordinary, and so is a pull request file
-a shell command wrote, which no write tool shows. Where the log and the block differ is D.17.8's to
-say, as context and never as a verdict. Each claim is decided in this order, from the
-recorded evidence only:
+The verdict is `pass` or `unverifiable`, with one `fail`: a 40-hex commit the log says the session
+produced that the pull request's commit list, read in full, lacks (D.17.9). A log is a statement
+about the session, not about the pull request, so a path the pull request does not hold does not
+contradict it: a file written and then deleted, or written outside the change, is ordinary, and so
+is a pull request file a shell command wrote, which no write tool shows. A commit is not like a
+path: a commit the session produced and the pull request does not hold is not the work the pull
+request carries. Where the log and the block differ is D.17.8's to say, as context and never as a
+verdict. Each claim is decided in this order, from the recorded evidence only:
 
 | `kind` | `value` | `pass` when | Otherwise |
 | --- | --- | --- | --- |
-| `commit_produced` | a commit | it is 40 hex and is `pullRequest.headSha`, or is in `pullRequestCommits` | 64 hex or another form: `commit_format_differs`. Not the head, and `pullRequestCommits` unread: its read status's reason (`source_unreadable:pull_request_commits`), or `evidence_field_unpopulated:pullRequestCommits` where it is absent. Read and not in it: `commit_not_in_pull_request` |
+| `commit_produced` | a commit | it is 40 hex and is `pullRequest.headSha`, or is in `pullRequestCommits` | 64 hex or another form: `commit_format_differs`. Not the head, and `pullRequestCommits` unread: its read status's reason (`source_unreadable:pull_request_commits`), or `evidence_field_unpopulated:pullRequestCommits` where it is absent. Read, and so read in full (section 7.4), and not in it: `fail`, `commit_not_in_pull_request` (D.17.9) |
 | `file_written` | a repository path | the write completed and the path is a `files.entries` entry's `path` or `previousPath` | in this order: `write_not_completed`; `path_unmapped`; the file list's read status (`evidence_field_unpopulated:files` where there is none, as with no block); `file_list_truncated` where the list is incomplete; `path_not_in_pull_request` |
 | `command_run` | the command's class | never | `command_local_only` for a classified command, `command_unclassified` otherwise. A command run on the agent's machine has no counterpart in the record; CI's check runs are section 7.5's |
 
@@ -3242,8 +3277,10 @@ New reasons, DRAFT (section 16): `commit_not_in_pull_request`, `commit_format_di
 
 **What it shows.** The reference checker prints, after the verdict and as context (section 8.3), one
 line per session: `session <sessionId first 8> (<harness>): <n> observed claims; <p> in the pull
-request, <u> unverifiable (<reason>: <count>, ...)`, the reasons in code-unit order. It is never
-part of the title, the conclusion or the exit status.
+request, <u> unverifiable (<reason>: <count>, ...)`, the reasons in code-unit order. Where `<f>`
+claims of the session fail, `<f> not in the pull request (commit_not_in_pull_request), ` comes
+before `<u> unverifiable`; a session with no fail prints the line as before. It is never part of
+the title, the conclusion or the exit status, which D.17.9 decides for a report with no block.
 
 #### D.17.5 Re-running
 
@@ -3256,9 +3293,12 @@ subject entries are recomputed as section 12 recomputes the others.
 **The online re-run** re-reads the sources, and needs the same log files, in the same order. The
 record's `rerun.online` names each `--session-log` file, by its path as given when that is relative
 and by its base name when it is absolute, and `--session-log-root <root>` without its value when a
-root was given: the record holds no absolute path. If a log's bytes differ from the recorded
-`sha256`, the re-run refuses and names the session. This is the one DRAFT record an online re-run
-is defined for here; a record with reader claims or advisories is still not re-run (D.8).
+root was given: the record holds no absolute path. A hosted check names each log by the last path
+segment of the uri it was posted with, or `session-log-<n>.json` (1-based) when that segment cannot
+name a file or would collide with another log's name, case ignored. If a log's bytes differ from
+the recorded `sha256`, the re-run refuses and names the session. This is the one DRAFT record an
+online re-run is defined for here; a record with reader claims or advisories is still not re-run
+(D.8).
 
 #### D.17.6 What a record newly publishes
 
@@ -3267,16 +3307,28 @@ event ids; the repository paths the session's tools wrote; command classes and p
 commits a log names; and the pull request's commit ids. Never a prompt, a response, a command
 string, an absolute path or a hash.
 
-#### D.17.7 Rulings and the open question
+#### D.17.7 Rulings
 
 1. **Ruled (operator, 2026-12-18).** An observed claim is `pass` or `unverifiable`, never `fail`.
    A log is the harness's own account of a session. A path written and not in the pull request (a
    file written and then deleted) and a pull-request file no write tool wrote (a file a shell
    command produced, such as a build output) are ordinary, so neither is a contradiction.
+   **Ruled (operator, 2026-12-19), amending it:** a `commit_produced` claim whose 40-hex commit the
+   pull request's commit list, read in full, lacks is `fail`, `commit_not_in_pull_request` (D.17.9).
+   A commit the session says it produced and the pull request does not hold is not a file that came
+   and went: it is work the pull request does not carry.
 2. **Ruled (operator, 2026-12-17).** Observed claims do not enter the verdict, `predicate.claims` or
    `digests.claims`. The operator will revisit this with the session-log numbers.
-3. **Open.** Whether the spec names the log format's origin. As drafted, it describes the shape
-   only.
+   **Ruled (operator, 2026-12-19), narrowing it to a record with a block:** with no block, the
+   verdict comes from the logs (D.17.9). A block and a log are both the agent's own claims, checked
+   against the repository, so a report with logs and no block has claims to check.
+3. **Ruled (operator, 2026-12-18).** The spec describes the log format by its shape only and does
+   not name its origin.
+4. **Ruled (operator, 2026-12-19).** A session log reaches a hosted check inline: the caller posts
+   each log's bytes with their SHA-256 and a uri. The checker refuses a log whose bytes do not match
+   its digest, before it reads anything else, and fetches nothing, so its network stays the GitHub
+   routes it already reads. The uri names the log and is never fetched. Fetching a log by its uri,
+   for example from a GitHub Actions artifact of the same repository, was rejected.
 
 #### D.17.8 Comparing a block with session logs
 
@@ -3354,6 +3406,65 @@ should not be, or absent and should be). The online re-run (D.17.5) recomputes i
 
 **What it newly publishes.** Nothing beyond D.17.6: the paths, the head commit and the session ids
 it names are already in the record.
+
+#### D.17.9 A pull request with logs and no block
+
+This subsection is DRAFT. By the operator's ruling of 2026-12-19, it supersedes D.17.7 item 2 for a
+report with no block, and amends item 1 for one kind of claim.
+
+**Why.** A block and a session log are both the agent's own claims, checked against the
+repository. A report with logs and no block still has claims to check: the commits the session says
+it produced. Such a report gets a verdict from its logs, and that verdict can fail.
+
+**When.** Only in a DRAFT record written with `--session-log`, where the block is `missing` and at
+least one log was read by a supported adapter (D.17.2). A record with a block, ambiguous or invalid
+as well as found, a record whose logs all have no adapter, and every 0.1 record are unchanged:
+the member below is absent and the verdict is section 8's.
+
+**The rule.** It reads the `commit_produced` and `file_written` claims (D.17.4) of the logs an
+adapter read, and the 40-hex commits those logs' `commits` hold, in this order:
+
+1. **`fail`** when any `commit_produced` claim is `fail`: a 40-hex commit a log names is not in the
+   pull request, with the commit list read in full (section 7.4: a list shorter than the count
+   GitHub gives is unreadable). The reasons are `["commit_not_in_pull_request"]`.
+2. **`pass`** when nothing fails, at least one of those claims is `pass`, and the pull request's
+   head (`pullRequest.headSha`) is among the logs' 40-hex commits. A head the logs name is itself
+   a passing `commit_produced` claim, so the second condition follows from the third. Both are
+   stated, as the operator gave them. The reasons are `[]`.
+3. **`unverifiable`** otherwise. The reasons are `head_not_in_session_logs` when the head is not
+   among the logs' 40-hex commits, and the reason of each `unverifiable` `commit_produced` claim
+   (`commit_format_differs`, `source_unreadable:pull_request_commits` or
+   `evidence_field_unpopulated:pullRequestCommits`).
+
+It decides nothing else. A `command_run` claim never enters it. A `file_written` claim can count
+towards the `pass` of step 2 but never adds a reason, so a write that is `unverifiable` never makes
+the verdict `unverifiable` on its own. A written path that is not in the pull request stays context.
+The commit claims of a log no adapter read are none (D.17.2).
+
+**The member.** `predicate.sessionLogVerdict` is `{verdict, reasons}`. `verdict` is `pass`, `fail`
+or `unverifiable`. `reasons` is an array of reason strings, sorted in code-unit order, each once,
+and empty on `pass`. `digests.sessionLogVerdict` is the SHA-256 over the JCS bytes of the member
+(section 10), REQUIRED when the member is present. `predicate.verdict` equals
+`sessionLogVerdict.verdict`. `predicate.block` stays `{status: "missing", reason: "block_missing"}`,
+since the block is missing, and `predicate.claims` stays empty.
+
+**New reason, DRAFT (section 16):** `head_not_in_session_logs`.
+
+**What it shows.** The title and conclusion print the verdict as for any record, and the exit status
+follows `predicate.verdict` as it does for every record. Under the verdict, the reference checker
+prints `no handback block: verdict from <n> session log(s)`, where `<n>` is the number of logs an
+adapter read, followed on a verdict that is not `pass` by the reasons in brackets. Then it prints a
+remedy for each reason a person can act on. For `head_not_in_session_logs` the remedy is to give
+the log of the session that made the head commit, or to add a handback block.
+
+**Re-running.** Offline verify recomputes the observed claims, `sessionLogVerdict`, its digest and
+`predicate.verdict` from the recorded block status, `evidence.sessionLogs` and the rest of the
+recorded evidence. A difference names the member: `/predicate/sessionLogVerdict`,
+`/predicate/digests/sessionLogVerdict` or `/predicate/verdict`. A record that carries the member
+outside the scope above fails verify, naming `/predicate/sessionLogVerdict`, and so does one in the
+scope without it.
+
+**What it newly publishes.** Nothing beyond D.17.6.
 
 ## Survey 0.1: the settleability report
 
