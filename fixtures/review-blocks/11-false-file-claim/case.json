@@ -1,0 +1,31 @@
+{
+  "description": "The git history of 03-one-review-commit, where the handback block also claims src/ghost.ts, which the pull request does not change. The chain holds and the head row passes, and the false file claim still fails: a review block never hides the agent's claim.",
+  "report": [
+    "Done.",
+    "",
+    "```dunstan-handback",
+    "{\"dunstan\":\"0.1\",\"headCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"filesChanged\":[\"src/a.ts\",\"src/ghost.ts\"]}",
+    "```",
+    "",
+    "```dunstan-review",
+    "{\"dunstanReview\":\"0.1\",\"fromCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"headCommit\":\"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1\",\"commits\":[{\"sha\":\"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1\",\"pushedBy\":\"reviewer\"}],\"filesChanged\":[\"src/review.ts\"]}",
+    "```",
+    ""
+  ],
+  "scenarioFrom": "03-one-review-commit",
+  "expected": {
+    "predicateType": "https://barglabs.ai/dunstan/record/v0.2-draft",
+    "verdict": "fail",
+    "claims": [
+      { "id": "head:/headCommit", "verdict": "pass" },
+      { "id": "scope:/filesChanged/0", "verdict": "pass" },
+      { "id": "scope:/filesChanged/1", "verdict": "fail", "reason": "declared_not_changed" }
+    ],
+    "reviewChain": {
+      "held": true,
+      "commits": 1,
+      "declaredByReview": ["src/review.ts"],
+      "mismatch": null
+    }
+  }
+}

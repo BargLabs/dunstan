@@ -15,6 +15,7 @@ import { ADVISORY_LINE, advisoryLine, noteText, RECORD_SHOWS } from './present.j
 const EXTRACTOR_0_1_3 = '2f9a1ed7f03e1ff68c8f719fcafc10c39b580abb1a9e9bdb268f9f5b38a14c37';
 const EXTRACTOR_0_1_4 = '78b92a682063464faf3cf1de13123d2b232bb3575effd5f31f0e12905643d45c';
 const EXTRACTOR_0_1_5 = '3672b6e2e63a748b505b2a970e487456ed9891cf4255fef2d25d27bbe9dfc475';
+const EXTRACTOR_0_1_6 = '6e2c07f2e0d5a750e0336cb039c777da9d43e3dc397e15c5115453d4eebcddad';
 
 const doc = readFileSync(new URL('../../docs/advisory.md', import.meta.url), 'utf8');
 const lines = new Map(
@@ -137,10 +138,10 @@ describe('docs/advisory.md', () => {
     expect(flat).not.toContain('0.1.3, which runs now, has no published figures');
     expect(flat).not.toContain('No figures are published for it');
     expect(flat).toContain(
-      '0.1.2 and 0.1.3 each have figures from constructed reports only, which no record carries, and no precision measured on real pull requests, 0.1.4, which was reverted, has no figures at all, and 0.1.5, which runs now, has no figures at all yet',
+      '0.1.2 and 0.1.3 each have figures from constructed reports only, which no record carries, and no precision measured on real pull requests, 0.1.4, which was reverted, has no figures at all, 0.1.5 has no figures at all, and 0.1.6, which runs now, has no figures at all yet',
     );
     expect(flat).toContain(
-      'carries `null` for both figures, shown as "unmeasured", until a precision measured on real pull requests is published for 0.1.5',
+      'carries `null` for both figures, shown as "unmeasured", until a precision measured on real pull requests is published for 0.1.6',
     );
   });
 
@@ -154,15 +155,17 @@ describe('docs/advisory.md', () => {
     expect(precisionFor(EXTRACTOR.digest.sha256)).toBeNull();
     const flat = doc.replace(/\s+/g, ' ');
     expect(flat).toContain(
-      `The extractor that runs since 2026-11-14 is ${EXTRACTOR.version}, digest \`${EXTRACTOR.digest.sha256}\``,
+      `The extractor that runs since 2026-12-20 is ${EXTRACTOR.version}, digest \`${EXTRACTOR.digest.sha256}\``,
     );
-    expect(EXTRACTOR).toEqual({ version: '0.1.5', digest: { sha256: EXTRACTOR_0_1_5 } });
+    expect(EXTRACTOR).toEqual({ version: '0.1.6', digest: { sha256: EXTRACTOR_0_1_6 } });
+    expect(flat).toContain(`Extractor 0.1.5, digest \`${EXTRACTOR_0_1_5}\`, ran from 2026-11-14`);
     expect(flat).toContain(
       'No figure of any kind is published for it, and the version 0.1.4 is not reused.',
     );
     expect(doc).toContain('### Attribution (extractor 0.1.2)');
     expect(doc).toContain('### Lists, merge times and own references (extractor 0.1.3)');
     expect(doc).toContain('### Red-first runs, mutations and their sections (extractor 0.1.5)');
+    expect(doc).toContain('### Bare file extensions and dotted code symbols (extractor 0.1.6)');
     expect(flat).toContain(`Extractor 0.1.3, digest \`${EXTRACTOR_0_1_3}\`, ran from 2026-10-06.`);
     expect(flat).toContain(
       `From 2026-10-07 the extractor that ran was 0.1.3 again, digest \`${EXTRACTOR_0_1_3}\``,

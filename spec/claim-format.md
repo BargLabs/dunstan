@@ -813,7 +813,10 @@ the logs differ (D.17.8): a declared file no write tool in the logs wrote, a wri
 file the block did not declare, a pull request file list not read in full, a declared local test run
 with no test command in any log, and a declared head no log names. A missing event is not proof that something did not happen, so none of these is a
 claim row or a verdict. One thing about session logs is not context: with no block, a DRAFT record's
-verdict comes from its logs (D.17.9), and a line under the verdict says so.
+verdict comes from its logs (D.17.9), and a line under the verdict says so. Nor are review blocks
+(D.18): when they chain from the handback block's head to the pull request's head, the head row
+passes and their files the agent's own commits did not change are not undeclared; a line under the
+verdict says whether they did.
 
 ## 9. The record
 
@@ -1040,7 +1043,8 @@ against the schemas and check each record's block, report and claim and evidence
 
 **DRAFT reasons.** Not part of 0.1: no claim row gives them, and a 0.1 record never carries them.
 An observed claim (DRAFT D.17.4) gives them, in a DRAFT record only, with its verdict, and a
-session-log verdict (D.17.9) carries them as its reasons.
+session-log verdict (D.17.9) carries them as its reasons. A review chain that does not hold (DRAFT
+D.18) carries `review_chain_gap` as its reason; the claim rows are then the handback block's alone.
 
 | Reason | Verdict | Meaning |
 | --- | --- | --- |
@@ -1052,8 +1056,24 @@ session-log verdict (D.17.9) carries them as its reasons.
 | `path_unmapped` | unverifiable | DRAFT (D.17.4): the path is not under `--session-log-root`, or no root was given. |
 | `command_local_only` | unverifiable | DRAFT (D.17.4): a classified command ran on the agent's machine, which the record does not hold. |
 | `command_unclassified` | unverifiable | DRAFT (D.17.4): a command no pattern of the rules classifies. |
+| `review_chain_gap` | none (context) | DRAFT (D.18): the review blocks after the handback block do not chain from its head to the pull request's head, or do not match git: a block is invalid or starts elsewhere, the last ends short of the head, a commit is missing, outside its range or out of order, or `filesChanged` differs from what the commits change. `reviewChain.mismatch` names the first. The verdict is the handback block's alone. |
 
 ## 17. Changes
+
+- **DRAFT D.18, review blocks** (2026-12-19, not a 0.1 version). By the operator's ruling of
+  2026-12-18, an agent's handback block is never rewritten or moved, and every later push is
+  declared in a `dunstan-review` block after it. D.18 reads those blocks. When they chain from the
+  handback block's head to the pull request's head and match git (each block's commits are git's
+  commits in its range, a merge of the base left out, read in full, and its `filesChanged` is what
+  those commits change), the head row passes and a pull request file a review block lists is not
+  `undeclared_file`, unless the agent's own commits changed it (read from the comparison of the
+  base with the handback block's head; unread or truncated, no file is dropped). When they do not,
+  the verdict is the handback block's alone and the record names the first mismatch. A review
+  block is its writer's claim, recorded as theirs in `predicate.reviewChain`, never a claim row.
+  Section 16 gains the DRAFT reason `review_chain_gap`. The DRAFT schema gains `reviewChain`,
+  `digests.reviewChain`, the evidence members `reviewCommits` and `agentFiles`, and
+  `$defs/reviewBlock`. The 0.1 sections, schemas and records, and every record of a report with
+  no review block, are unchanged.
 
 - **0.1.14** (2026-11-30). A declared test total that counts the record's skipped test cases
   passes, and the row names all three counts, by the operator's ruling of 2026-11-21. It ships in
@@ -1800,7 +1820,7 @@ which a checker reads only when asked to.
 
 ### D.2 The record
 
-A record that carries `readerClaims`, `advisory` (D.11), `observedClaims` (D.17), the evidence member `baseline` (D.13), `testPaths` (D.14), `scanRecords` (D.15), `trailers` (D.16), `sessionLogs` or `pullRequestCommits` (D.17), or a DRAFT block (D.15), has `predicateType`
+A record that carries `readerClaims`, `advisory` (D.11), `observedClaims` (D.17), `reviewChain` (D.18), the evidence member `baseline` (D.13), `testPaths` (D.14), `scanRecords` (D.15), `trailers` (D.16), `sessionLogs` or `pullRequestCommits` (D.17), or `reviewCommits` or `agentFiles` (D.18), or a DRAFT block (D.15), has `predicateType`
 `https://barglabs.ai/dunstan/record/v0.2-draft` and `spec` `"0.2.0-draft"`, and validates against
 `spec/schema/record-0.2-draft.schema.json`. That schema refers to the 0.1 schema for every member the
 two share. A record with none of them is written to 0.1, unchanged.
@@ -1813,7 +1833,9 @@ the predicate gains `observedClaims` and `digests.observedClaims`, the evidence 
 found block and a log a supported adapter read, the predicate also gains `sourceComparison` and
 `digests.sourceComparison` (D.17.8). With a missing block and a log a supported adapter read, it
 gains `sessionLogVerdict` and `digests.sessionLogVerdict` instead, and its `verdict` is the logs'
-(D.17.9).
+(D.17.9). With a found block and at least one review block after it, the predicate gains
+`reviewChain` and `digests.reviewChain`, and the evidence `reviewCommits` and `agentFiles` when the
+blocks are valid (D.18).
 
 ### D.3 Record items
 
@@ -2159,7 +2181,7 @@ A checker writes the section only when asked to (`dunstan check --advisory`; the
 
 ```json
 "advisory": {
-  "extractor": { "version": "0.1.5", "digest": { "sha256": "<64 hex>" } },
+  "extractor": { "version": "0.1.6", "digest": { "sha256": "<64 hex>" } },
   "comparison": { "version": "0.5.0" },
   "precision": null,
   "differsAccuracy": null,
@@ -2414,6 +2436,26 @@ nothing is at that path at the head.
 
 ### D.12 Changes to this draft
 
+- **2026-12-19.** D.18, review blocks, by the operator's ruling of 2026-12-18 (an agent's block is
+  never rewritten or moved; each later push is declared in a `dunstan-review` block). `dunstan
+  check`, the Action and the MCP tool read the review blocks after the handback fence. With a found
+  block and at least one, the predicate gains `reviewChain` and `digests.reviewChain`, and the
+  evidence `reviewCommits`: the pull request's commits, GitHub's comparison from the handback
+  block's head to the pull request's head, and the files each review commit changes. When the chain
+  holds, the head row passes and the files the review blocks list are not `undeclared_file`; when
+  it does not, the rows are the handback block's alone and `reviewChain.mismatch` names the first
+  mismatch, with the reason `review_chain_gap`. D.2 and section 8.3 name it, and section 16 gains
+  the reason. The DRAFT schema gains `reviewChain` (a predicate member and `$defs` entries for the
+  chain, a block entry and the block), `digests.reviewChain` and `reviewCommits`. A record of a
+  report with no review block, a GitLab record and a hosted record are written as before.
+  Reference implementation: `src/check/review.ts`, `extractReviewBlocks` in `src/spec/extract.ts`
+  and `readReviewCommits` in `src/evidence/github.ts`. Amended the same day (gap 1 of the lane's
+  review of #217): the evidence gains `agentFiles`, the agent's own changed files from the
+  comparison of the pull request's base with the handback block's head, and a file a review block
+  lists keeps its `undeclared_file` row when the agent's own commits changed it; when those files
+  are unread or truncated, no row is dropped and the head row still passes through the chain.
+  `readAgentFiles` in `src/evidence/github.ts`.
+
 - **2026-12-19.** D.17.9, a pull request with session logs and no block, by the operator's ruling
   of 2026-12-19 (Q session-log-no-block-verdict). It supersedes the rulings of 2026-12-17 and
   2026-12-18 for this case. With `--session-log`, a missing block and at least one log a supported
@@ -2522,6 +2564,17 @@ nothing is at that path at the head.
   `countedRuns`. No claim row, verdict or 0.1 member changes, and a record without a baseline is
   written as before. Reference implementation: `--base-tests` (`dunstan check`) and `base-tests`
   (the Action), checker 0.1.24.
+
+- **2026-12-20.** Advisory extractor 0.1.6: bare names without `/` (other than `extensionlessFiles`,
+  or dotfiles and `extensionlessFiles` variants in inline code) require a known extension in
+  `bareFileExtensions` (lowercase, or uppercase only on an all-capitals stem), preventing dotted
+  code symbols such as `` `LRUCache.get` ``, `self.get`, `LRU.get` and `` `Format.JSON` `` from
+  being read as undeclared file names (`docs/advisory.md`, "Bare file extensions and dotted code
+  symbols"). Grammar digest changes from
+  `3672b6e2e63a748b505b2a970e487456ed9891cf4255fef2d25d27bbe9dfc475` to
+  `6e2c07f2e0d5a750e0336cb039c777da9d43e3dc397e15c5115453d4eebcddad`. No figure is published for
+  0.1.6, so a record it writes carries `null` for `precision` and `differsAccuracy`, shown as
+  "unmeasured". The comparison (0.5.0), schemas, record members and sections 1 to 17 are unchanged.
 
 - **2026-11-14.** Advisory extractor 0.1.5: a red-first run (`red first`, `red commit`, …), a
   mutated guard and the old or unmodified code narrate a failure, and so does a clause that opens
@@ -3465,6 +3518,152 @@ outside the scope above fails verify, naming `/predicate/sessionLogVerdict`, and
 scope without it.
 
 **What it newly publishes.** Nothing beyond D.17.6.
+
+### D.18 Review blocks: commits declared after the handback's head
+
+This subsection is DRAFT, as is everything under DRAFT 0.2.0. It changes the verdict of a record
+with review blocks, and of no other record.
+
+**Why.** A handback block names the head the agent pushed. When a reviewer or the operator pushes
+commits after it, the pull request's head moves on. By the operator's ruling of 2026-12-18, the
+agent's block is never rewritten or moved: each later push is declared in a review block of its
+own, after it. A checker that read only the handback block gave every such pull request
+`head_mismatch` and an `undeclared_file` row for each file the later commits changed. Such a red
+reads as a false claim when it is a declared review commit.
+
+**Whose claim it is.** A review block is the claim of the reviewer or the operator who pushed, and
+the record keeps it as theirs. It is never merged into the handback block, never becomes one of
+`predicate.claims`, and nothing that counts the agent's claims counts it. It changes the handback
+block's rows only as "When the chain holds" below says, and only when the chain holds.
+
+**The block.** A fenced block whose opening fence's info string is exactly `dunstan-review`, found
+by section 3's line algorithm, after the one handback fence, one per push, in push order. A review
+fence before the handback fence is not read, and none is read when the report has no handback
+fence, or more than one. Its content is one JSON object, read as section 5 reads a block (strict
+JSON, no duplicate member, depth at most 32), with exactly these members:
+
+| Member | Meaning |
+| --- | --- |
+| `"dunstanReview": "0.1"` | The format version. Another `major.minor` is `unsupported_version`. |
+| `fromCommit` | The head the block before it names: the handback block's `headCommit`, or the previous review block's `headCommit`. |
+| `headCommit` | The head after this push. |
+| `commits` | One `{"sha", "pushedBy"}` per commit in `fromCommit..headCommit`, oldest first; `pushedBy` is `reviewer` or `operator`. At least one. |
+| `filesChanged` | Every path those commits change, each once; a renamed file under its new path, as GitHub's commit API reports it. |
+| `tests` (optional) | The handback block's `tests` shape, from a run at `headCommit`. Context only: no row checks it in this draft. |
+
+Both shas are full 40-character lowercase hexadecimal. `$defs/reviewBlock` of
+`record-0.2-draft.schema.json` is the block's schema. A block that fails it, or whose fence is
+never closed, is invalid, with section 5's error codes.
+
+**A merge of the base.** A commit with two or more parents, exactly one of them a pull request
+commit, merges the base into the pull request. It brings in only the base's commits: no block
+lists it or them, and the files they change are not counted.
+
+**What is read.** Only when a review block is found after a found handback block, every review
+block is valid, and the subject is a GitHub pull request. The pull request's commits, read in full
+as section 7.4 reads them (a list shorter than the count GitHub gives is unreadable). GitHub's
+comparison from the handback block's `headCommit` to the pull request's head, 100 commits a page,
+each commit's sha and parents, and its status; a comparison that lists fewer commits than its total
+is recorded as not complete. When it is complete and the handback block's head is an ancestor of
+the pull request's head (status `ahead`), each commit of it that is a pull request commit and not
+a merge of the base, read with GitHub's commit API, 100 files a page: the names of the files it
+changes, and whether that list was read in full (a list that fills 30 pages may have been cut).
+Beside them, the agent's own changed files: GitHub's comparison from the pull request's `base.sha`
+to the handback block's `headCommit` (`base...head`), its `files` list, which GitHub gives on the
+first page only, read from that page. Each file counts under its name and, for a rename, its
+previous name. The list is read in full unless GitHub gives no `files` list or lists 300 files, its
+limit; a comparison that cannot be read, or a pull request with no `base.sha`, leaves the agent's
+files unread.
+Never a patch, a file's contents or a commit message.
+
+**The chain rule.** The chain holds when all of these are true, checked in this order; the first
+that is false is the mismatch the record names:
+
+1. Every review block is valid (`review_block_invalid`).
+2. The first block's `fromCommit` is the handback block's `headCommit`, and each later block's
+   `fromCommit` is the previous block's `headCommit` (`from_commit_differs`).
+3. The last block's `headCommit` is the pull request's head (`head_not_reached`).
+4. The commits were read (`review_commits_unread`, with the reason of section 16 the read gave),
+   the comparison was listed in full (`commit_list_truncated`), and the handback block's head is an
+   ancestor of the pull request's head (`start_not_ancestor`).
+5. For each block, in order: its `commits` are git's commits in `fromCommit..headCommit` (those of
+   the comparison reachable from `headCommit` and not from `fromCommit`), merges of the base and
+   commits that are not pull request commits left out. No listed commit is outside that range
+   (`commit_not_in_range`), none is listed twice (`commit_listed_twice`), none of the range is
+   missing (`commit_not_declared`, naming the first in the comparison's order), and none is listed
+   before one of its ancestors (`commit_order_differs`).
+6. For each block, in order: every commit of its range had its file list read in full
+   (`commit_files_truncated`), and its `filesChanged` is exactly the set of paths those commits
+   change: no changed path is missing (`file_not_declared`) and none listed is unchanged
+   (`file_not_changed`), each naming the first in code-unit order.
+
+**When the chain holds.** The handback block's head row (section 7.2), whose `headCommit` is the
+chain's start, passes, with the pull request's head observed; the record states that the head was
+reached through the chain. A pull request file's `undeclared_file` row is dropped only when all of
+these are true: a review block's `filesChanged` lists it, the agent's own changed files were read
+in full at the handback block's `headCommit`, and the path is not among them. Each path dropped is
+listed in the chain's `declaredByReview`, outside the handback block's claim rows. A path the
+agent's own commits changed keeps its `undeclared_file` row, whoever also touched it: a reviewer
+who fixes a file the agent changed without declaring it does not turn the agent's omission into a
+pass. When the agent's changed files are unread or not read in full, no row is dropped (fail
+closed): the head row still passes through the chain, every `undeclared_file` row stays, and
+`declaredByReview` is empty. Every other row is checked exactly as section 7 says. A path the
+handback block declares and the pull request does not change still fails with
+`declared_not_changed`: a review block never hides a false claim of the agent's.
+
+**When it does not hold.** The claim rows and the verdict are those of the handback block alone,
+as section 7 gives them (`head_mismatch`, `undeclared_file`), and the record names the first
+mismatch, with the commit or path it is about.
+
+**The record.** A record with a found block and at least one review block after it is a DRAFT
+record (D.2). `predicate.reviewChain` is `{held, reason?, blocks, commits, declaredByReview, head,
+mismatch}`. `blocks` holds each review block in report order: `{status: "found", sha256, value}`,
+`sha256` over the JCS bytes of `value` (section 10), or `{status: "invalid", reason:
+"review_block_invalid", errors, sha256: null, value: null}`. `commits` is the number of commits
+the found blocks list. When the chain holds, `held` is `true`, `head` is `{from, to}` (the handback
+block's head and the pull request's head), `declaredByReview` the pull request's files a block
+lists that were dropped by the rule above, in code-unit order, and `mismatch` null. When it does not, `held` is `false`, `reason` is
+`review_chain_gap`, `head` null, `declaredByReview` empty, and `mismatch` is `{kind, block,
+value}`: the rule's name for it, the index of the block it is in (null for one of no block), and
+the commit, path or reason it names (null for none). `digests.reviewChain` is the SHA-256 over the
+JCS bytes of the member, REQUIRED with it. The evidence gains `reviewCommits`:
+`{status: "ok", from, to, comparison, complete, pullRequestCommits, commits}`, each commit
+`{sha, parents, files?, filesComplete?}`, or `{status: "unreadable", source}` with `source`
+`compare`, `pull_request_commits` or `commit`; `digests.evidence` covers it. The evidence gains
+`agentFiles`, read with `reviewCommits`: `{status: "ok", base, head, complete, listedByReview}`,
+where `base` is the pull request's `base.sha`, `head` the handback block's `headCommit`,
+`complete` whether the agent's file list was read in full, and `listedByReview` the paths the found
+review blocks list that are among the agent's changed files, in code-unit order, each once; or
+`{status: "unreadable", source: "compare"}`, or `{status: "unpopulated", field: "base.sha"}`.
+`digests.evidence` covers it. The record keeps no other path of the agent's comparison and no
+count: the drop decision needs only these, so offline verify recomputes it from them. A record of a
+report with no review block, 0.1 or DRAFT, is written exactly as before.
+
+**New reason (section 16):** `review_chain_gap`.
+
+**What it shows.** Under the verdict, the reference checker prints one line when review blocks were
+read: how many, how many commits they declare, and whether the chain held; when it held, also that
+the agent's own changed files were not read in full, or how many files a review block lists that
+the agent's own commits also changed; when it did not, the reason, the mismatch and the block it is
+in, and that the verdict is the one without them. The
+Action prints the same as a row under the verdict.
+
+**Where it is read.** `dunstan check` and the Action read review blocks on GitHub; so does the MCP
+tool, from a report given as text. A GitLab merge request, a block given as an object, and a
+hosted check read none in this draft: the hosted Worker's route allowlist admits neither the paged
+comparison nor the commit read, and it validates with the 0.1 schemas only. A hosted record of a
+report with review blocks is the record without them.
+
+**Re-running.** Offline verify recomputes each found block's SHA-256 from its recorded value, the
+chain from the recorded blocks, the recorded handback block and the recorded evidence, its digest,
+and the claims with the recomputed chain. A difference names the member:
+`/predicate/reviewChain/blocks/<i>/sha256`, `/predicate/reviewChain`,
+`/predicate/digests/reviewChain` or the claim row. As in D.8, an online re-run of a DRAFT record
+is not defined.
+
+**What it newly publishes.** Beyond section 14: the review blocks as written, and the names of the
+files each commit after the handback block's head changes, with each commit's parents, and which of
+the paths the review blocks list the agent's own commits changed.
 
 ## Survey 0.1: the settleability report
 

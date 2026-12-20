@@ -24,7 +24,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.29', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.30', digest: { sha256: 'a'.repeat(64) } };
 
 let emulated: Emulated;
 beforeAll(async () => {

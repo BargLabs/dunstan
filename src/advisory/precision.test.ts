@@ -141,10 +141,10 @@ describe('the binding: a changed digest or comparison is unmeasured', () => {
   // Extractors 0.1.2, 0.1.3 and then 0.1.4 changed the grammar, 0.1.4 was reverted to 0.1.3, and
   // 0.1.5 changed it again. The figures stay bound to 0.1.1 and are not rebound: 0.1.2, 0.1.3, 0.1.4
   // and 0.1.5 show "unmeasured" until measured anew.
-  it('extractor 0.1.5, the one that runs, is unmeasured: it inherits nothing from 0.1.1', () => {
-    expect(EXTRACTOR.version).toBe('0.1.5');
+  it('extractor 0.1.6, the one that runs, is unmeasured: it inherits nothing from 0.1.1', () => {
+    expect(EXTRACTOR.version).toBe('0.1.6');
     expect(EXTRACTOR.digest.sha256).toBe(
-      '3672b6e2e63a748b505b2a970e487456ed9891cf4255fef2d25d27bbe9dfc475',
+      '6e2c07f2e0d5a750e0336cb039c777da9d43e3dc397e15c5115453d4eebcddad',
     );
     expect(EXTRACTOR.digest.sha256).not.toBe(DIGEST);
     // Nor anything for 0.1.2 and 0.1.3, the extractors before it, or 0.1.4, the reverted one.

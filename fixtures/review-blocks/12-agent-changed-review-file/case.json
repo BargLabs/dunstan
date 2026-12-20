@@ -1,0 +1,50 @@
+{
+  "description": "The report and reviewer push of 03-one-review-commit, where the agent's own comparison c0...a1 also changes src/review.ts, which the handback block does not declare. The chain holds and the head row passes, and src/review.ts stays undeclared_file: a review block that lists a file the agent changed never hides the agent's omission.",
+  "reportFrom": "03-one-review-commit",
+  "scenarioFrom": "03-one-review-commit",
+  "scenarioPatch": {
+    "compareCommits": {
+      "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1...b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1": {
+        "status": "ahead",
+        "commits": [
+          {
+            "sha": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "parents": ["a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"]
+          }
+        ]
+      },
+      "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0...a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1": {
+        "status": "ahead",
+        "commits": [
+          {
+            "sha": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+            "parents": ["c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"]
+          },
+          {
+            "sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "parents": ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"]
+          }
+        ],
+        "files": [
+          { "filename": "src/a.ts", "status": "modified" },
+          { "filename": "src/review.ts", "status": "modified" }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "predicateType": "https://barglabs.ai/dunstan/record/v0.2-draft",
+    "verdict": "fail",
+    "claims": [
+      { "id": "head:/headCommit", "verdict": "pass" },
+      { "id": "scope:/filesChanged/0", "verdict": "pass" },
+      { "id": "scope:undeclared:src/review.ts", "verdict": "fail", "reason": "undeclared_file" }
+    ],
+    "reviewChain": {
+      "held": true,
+      "commits": 1,
+      "declaredByReview": [],
+      "mismatch": null
+    }
+  }
+}

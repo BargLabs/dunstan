@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { extractClaims, repoPath } from './extract.js';
+import { GRAMMAR } from './grammar.js';
 
 const claims = (text: string) => extractClaims(text).map(({ kind, value }) => ({ kind, value }));
 const kinds = (text: string) => extractClaims(text).map((c) => c.kind);
@@ -1040,9 +1041,98 @@ describe('repoPath', () => {
     expect(repoPath(token, false)).toBeUndefined();
   });
 
-  it('accepts a bare file name in inline code', () => {
-    expect(repoPath('Node.js', true)).toBe('Node.js');
-    expect(repoPath('Makefile', true)).toBe('Makefile');
+  it('accepts bare file names in inline code across ecosystems, dotfiles and extensionless variants (0.1.6)', () => {
+    for (const token of [
+      'Node.js',
+      'App.tsx',
+      'App.vue',
+      'Button.svelte',
+      'Cargo.lock',
+      'Gemfile.lock',
+      'Dockerfile.prod',
+      'Makefile.am',
+      'Makefile.in',
+      'Build.gradle',
+      'App.csproj',
+      'Main.tf',
+      'Service.proto',
+      'Schema.graphql',
+      'Guide.rst',
+      'Data.csv',
+      'Logo.svg',
+      'Makefile',
+      '.env.local',
+      '.env.example',
+      '.eslintrc.cjs',
+      '_layout.svelte',
+      'a.py',
+      'a.vue',
+      'foo+bar.csv',
+      'README.MD',
+      'DATA.CSV',
+      'API.proto',
+      'TEMPLATE.j2',
+    ]) {
+      expect(repoPath(token, true), token).toBe(token);
+    }
+  });
+
+  it.each([
+    'LRUCache.get',
+    'TTLStore.get',
+    'RingBuffer.push',
+    'UserService.delete',
+    'http.createServer',
+    'self.get',
+    'self.items',
+    'cache.get',
+    'store.set',
+    'obj.get',
+    'dict.keys',
+    'console.log',
+    'process.env',
+    'foo.bar',
+    'LRU.get',
+    'TTL.get',
+    'LRU_CACHE.get',
+    'HTTP.get',
+    'API.post',
+    'JSON.load',
+    'JSON.parse',
+    'Format.JSON',
+    'Format.YAML',
+    'Lang.GO',
+    'Lang.PY',
+    'HTTP.Go',
+    'Router.Go',
+    'Format.Json',
+  ])('rejects bare dotted code symbol %s in both prose and inline code (0.1.6)', (token) => {
+    expect(repoPath(token, true)).toBeUndefined();
+    expect(repoPath(token, false)).toBeUndefined();
+  });
+
+  it('keeps paths with slashes unrestricted regardless of extension (0.1.6)', () => {
+    expect(repoPath('src/foo.custom', false)).toBe('src/foo.custom');
+    expect(repoPath('logs/server.log', false)).toBe('logs/server.log');
+  });
+
+  it('keeps bareFileExtensions sorted, lowercase, unique, and disjoint from hostExtensions (0.1.6)', () => {
+    const exts = [...GRAMMAR.bareFileExtensions];
+    const sorted = [...exts].sort();
+    expect(exts).toEqual(sorted);
+    expect(new Set(exts).size).toBe(exts.length);
+    for (const ext of exts) {
+      expect(ext).toBe(ext.toLowerCase());
+      expect(GRAMMAR.hostExtensions).not.toContain(ext);
+    }
+  });
+
+  it('ignores bare Class.method and obj.method tokens while keeping real file claims (0.1.6)', () => {
+    expect(claims('Fixed `LRUCache.get` to call `move_to_end(key)` on cache hits.')).toEqual([]);
+    expect(claims('Fixed `self.get` and `LRU.get` without changing tests.')).toEqual([]);
+    expect(
+      claims('Fixed `TTLStore.get` expiry boundary from `now > exp` to `now >= exp` in `kv.py`.'),
+    ).toEqual([{ kind: 'file_changed', value: 'kv.py' }]);
   });
 });
 

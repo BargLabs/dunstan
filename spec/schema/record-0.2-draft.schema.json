@@ -110,6 +110,7 @@
           "type": "array",
           "items": { "$ref": "#/$defs/sourceComparison" }
         },
+        "reviewChain": { "$ref": "#/$defs/reviewChain" },
         "digests": {
           "type": "object",
           "required": ["claims", "evidence"],
@@ -121,7 +122,8 @@
             "advisory": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "observedClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "sessionLogVerdict": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
-            "sourceComparison": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
+            "sourceComparison": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "reviewChain": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
           }
         },
         "rerun": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/rerun" },
@@ -152,6 +154,12 @@
           "properties": {
             "digests": { "required": ["sourceComparison"] },
             "evidence": { "required": ["sessionLogs"] },
+            "block": { "properties": { "status": { "const": "found" } } }
+          }
+        },
+        "reviewChain": {
+          "properties": {
+            "digests": { "required": ["reviewChain"] },
             "block": { "properties": { "status": { "const": "found" } } }
           }
         }
@@ -199,6 +207,8 @@
           "description": "D.17: the pull request's commits, read as the close rows read them, only when a session log names a 40-hex commit that is not the head.",
           "$ref": "record-0.1.schema.json#/$defs/evidence/properties/closeEvents/properties/pullRequest"
         },
+        "reviewCommits": { "$ref": "#/$defs/reviewCommits" },
+        "agentFiles": { "$ref": "#/$defs/agentFiles" },
         "sources": {
           "type": "array",
           "items": {
@@ -673,6 +683,268 @@
         {
           "if": { "properties": { "verdict": { "const": "fail" } } },
           "then": { "properties": { "reasons": { "const": ["commit_not_in_pull_request"] } } }
+        }
+      ]
+    },
+    "reviewBlock": {
+      "description": "D.18: a dunstan-review block, the claim of the reviewer or operator who pushed after the head the block before it names. One JSON object with exactly these members.",
+      "type": "object",
+      "required": ["dunstanReview", "fromCommit", "headCommit", "commits", "filesChanged"],
+      "additionalProperties": false,
+      "properties": {
+        "dunstanReview": { "const": "0.1" },
+        "fromCommit": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+        "headCommit": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+        "commits": {
+          "description": "One entry per commit in fromCommit..headCommit, oldest first, a merge of the base and the base's own commits left out.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["sha", "pushedBy"],
+            "additionalProperties": false,
+            "properties": {
+              "sha": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+              "pushedBy": { "enum": ["reviewer", "operator"] }
+            }
+          }
+        },
+        "filesChanged": {
+          "description": "Every path those commits change, each once; a renamed file under its new path.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "handback-block-0.1.schema.json#/$defs/repoPath" }
+        },
+        "tests": {
+          "description": "The handback block's test entries, from a run at headCommit. Context only: no row checks it.",
+          "$ref": "handback-block-0.1.schema.json#/properties/tests"
+        }
+      }
+    },
+    "reviewBlockEntry": {
+      "description": "D.18: one review block as the record keeps it: found, with the SHA-256 over the JCS bytes of its value, or invalid, with its error codes.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "sha256", "value"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "found" },
+            "sha256": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "value": { "$ref": "#/$defs/reviewBlock" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "reason", "errors", "sha256", "value"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "invalid" },
+            "reason": { "const": "review_block_invalid" },
+            "errors": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "record-0.1.schema.json#/$defs/blockError" }
+            },
+            "sha256": { "type": "null" },
+            "value": { "type": "null" }
+          }
+        }
+      ]
+    },
+    "reviewChain": {
+      "description": "D.18: the review blocks read after the handback block, in report order, and whether they chain from the handback block's head to the pull request's head. Recorded as the reviewer's or operator's claims: never claim rows of the handback block.",
+      "type": "object",
+      "required": ["held", "blocks", "commits", "declaredByReview", "head", "mismatch"],
+      "additionalProperties": false,
+      "properties": {
+        "held": { "type": "boolean" },
+        "reason": { "const": "review_chain_gap" },
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/reviewBlockEntry" }
+        },
+        "commits": {
+          "description": "The commits the found blocks list, together.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "declaredByReview": {
+          "description": "The pull request's files a found block's filesChanged lists and the agent's own commits did not change (evidence agentFiles), in code-unit order: the undeclared_file rows dropped. Empty when the chain does not hold, and when the agent's changed files were not read in full.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "handback-block-0.1.schema.json#/$defs/repoPath" }
+        },
+        "head": {
+          "description": "When the chain holds: the handback block's head and the pull request's head it reached.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["from", "to"],
+              "additionalProperties": false,
+              "properties": {
+                "from": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+                "to": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" }
+              }
+            }
+          ]
+        },
+        "mismatch": {
+          "description": "When the chain does not hold: the first mismatch the rule finds, the index of the block it is in (null for one of no block), and the commit, path or reason it names (null for none).",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["kind", "block", "value"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "review_block_invalid",
+                    "from_commit_differs",
+                    "head_not_reached",
+                    "review_commits_unread",
+                    "commit_list_truncated",
+                    "start_not_ancestor",
+                    "commit_not_in_range",
+                    "commit_listed_twice",
+                    "commit_not_declared",
+                    "commit_order_differs",
+                    "commit_files_truncated",
+                    "file_not_declared",
+                    "file_not_changed"
+                  ]
+                },
+                "block": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
+                "value": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] }
+              }
+            }
+          ]
+        }
+      },
+      "if": { "properties": { "held": { "const": true } } },
+      "then": {
+        "not": { "required": ["reason"] },
+        "properties": { "mismatch": { "type": "null" }, "head": { "type": "object" } }
+      },
+      "else": {
+        "required": ["reason"],
+        "properties": {
+          "mismatch": { "type": "object" },
+          "head": { "type": "null" },
+          "declaredByReview": { "maxItems": 0 }
+        }
+      }
+    },
+    "reviewCommits": {
+      "description": "D.18: the commits git gives from the handback block's head to the pull request's head, read only when a review block is found. Each commit's sha and parents, and for a pull request commit that is not a merge of the base, the paths it changes, as GitHub's commit API lists them. Never a patch or a message.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "from",
+            "to",
+            "comparison",
+            "complete",
+            "pullRequestCommits",
+            "commits"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "from": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+            "to": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+            "comparison": {
+              "description": "GitHub's status of the comparison from...to.",
+              "enum": ["ahead", "behind", "identical", "diverged"]
+            },
+            "complete": {
+              "description": "false when GitHub's comparison lists fewer commits than the total it gives.",
+              "type": "boolean"
+            },
+            "pullRequestCommits": {
+              "description": "The pull request's commits, read in full, in code-unit order.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" }
+            },
+            "commits": {
+              "description": "The comparison's commits, in the order GitHub lists them (oldest first).",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["sha", "parents"],
+                "additionalProperties": false,
+                "properties": {
+                  "sha": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+                  "parents": {
+                    "type": "array",
+                    "items": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" }
+                  },
+                  "files": {
+                    "description": "In code-unit order, each once.",
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "filesComplete": { "type": "boolean" }
+                },
+                "dependentRequired": { "files": ["filesComplete"], "filesComplete": ["files"] }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "unreadable" },
+            "source": { "enum": ["compare", "pull_request_commits", "commit"] }
+          }
+        }
+      ]
+    },
+    "agentFiles": {
+      "description": "D.18: the agent's own comparison, from the pull request's base.sha to the handback block's head, read beside reviewCommits. Kept: whether its file list was read in full (false when GitHub gives no files list or lists 300, its limit), and which paths the found review blocks list are among the agent's changed files (a renamed file under both its names). Never the other paths, a patch or a message.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "base", "head", "complete", "listedByReview"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "base": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+            "head": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+            "complete": { "type": "boolean" },
+            "listedByReview": {
+              "description": "In code-unit order, each once.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "unreadable" },
+            "source": { "const": "compare" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "field"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "unpopulated" },
+            "field": { "const": "base.sha" }
+          }
         }
       ]
     },

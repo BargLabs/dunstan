@@ -348,8 +348,59 @@ export interface Evidence {
   // DRAFT 0.2.0 only (D.17): the pull request's commits, read as the close rows read them, only
   // when a session log names a 40-hex commit that is not the head.
   pullRequestCommits?: CloseBaseEvidence;
+  // DRAFT 0.2.0 only (D.18): the commits from the handback block's head to the pull request's head,
+  // read only when a review block is found. No claim row reads it except as D.18's chain gives.
+  reviewCommits?: ReviewCommitsEvidence;
+  // DRAFT 0.2.0 only (D.18): the agent's own changed files, from the comparison of the pull
+  // request's base with the handback block's head, read beside `reviewCommits`. Only the chain rule
+  // reads it: a path the agent changed is never declared by review.
+  agentFiles?: AgentFilesEvidence;
   sources: Source[];
 }
+
+// DRAFT 0.2.0 only (D.18): the agent's own comparison, `base...head`, where `base` is the pull
+// request's `base.sha` and `head` the handback block's head. The record keeps the smallest part of
+// it the chain rule needs: whether the file list was read in full (`complete`: false when GitHub
+// gives no `files` list, or lists 300, its limit), and which of the paths the found review blocks
+// list are among the agent's changed files (a renamed file under both its names), in code-unit
+// order. Never the other paths, a patch or a message.
+export type AgentFilesEvidence =
+  | {
+      status: 'ok';
+      base: string;
+      head: string;
+      complete: boolean;
+      listedByReview: string[];
+    }
+  | { status: 'unreadable'; source: 'compare' }
+  | { status: 'unpopulated'; field: 'base.sha' };
+
+// DRAFT 0.2.0 only (D.18): one commit of the comparison from the handback block's head to the pull
+// request's head: its parents, and for a pull request commit that is not a merge of the base, the
+// paths it changes as GitHub's commit API lists them (a renamed file under its new path), in
+// code-unit order, and whether that list was read in full.
+export interface ReviewCommit {
+  sha: string;
+  parents: string[];
+  files?: string[];
+  filesComplete?: boolean;
+}
+
+export type ReviewCommitsEvidence =
+  | {
+      status: 'ok';
+      from: string;
+      to: string;
+      // GitHub's status of the comparison from...to: `ahead` when `from` is an ancestor of `to`.
+      comparison: 'ahead' | 'behind' | 'identical' | 'diverged';
+      // false when the comparison lists fewer commits than the total GitHub gives for it.
+      complete: boolean;
+      // The pull request's commits, read in full (section 7.4), in code-unit order.
+      pullRequestCommits: string[];
+      // The comparison's commits in the order GitHub lists them, oldest first.
+      commits: ReviewCommit[];
+    }
+  | { status: 'unreadable'; source: 'compare' | 'pull_request_commits' | 'commit' };
 
 // DRAFT 0.2.0 only (D.17): a session log, as the record keeps it.
 export type CommandClass = 'test' | 'build' | 'lint' | 'unclassified';

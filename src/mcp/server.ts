@@ -278,6 +278,8 @@ export async function checkHandback(
     checker: checkerIdentity(options.artifact),
     recordFile: basename(recordFile),
     ...(testPaths === undefined ? {} : { testPaths }),
+    // DRAFT D.18: review blocks after the handback block in a report given as text.
+    reviewBlocks: true,
   });
   const serialized = serializeRecord(record);
   if (outPath !== undefined) writeFileSync(outPath, serialized, { flag: 'wx' });

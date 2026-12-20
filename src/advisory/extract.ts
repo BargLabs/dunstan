@@ -82,6 +82,7 @@ const CHECKS_QUALIFIERS = words(GRAMMAR.checksQualifiers);
 const TESTS_NOUNS = words(GRAMMAR.testsNouns);
 const EXTENSIONLESS = words(GRAMMAR.extensionlessFiles);
 const HOST_EXTENSIONS = words(GRAMMAR.hostExtensions);
+const BARE_FILE_EXTENSIONS = words(GRAMMAR.bareFileExtensions);
 const LOG_LEVELS = words(GRAMMAR.logLevels);
 const ANALOGUES = phrases(GRAMMAR.analogues);
 const SELF_NAMES = phrases(GRAMMAR.selfNames);
@@ -408,11 +409,28 @@ export function repoPath(token: string, inCode: boolean): string | undefined {
   if (segments.length > 1 && host !== undefined && HOST_EXTENSIONS.has(host)) return undefined;
   if (segments.length === 1 && named && !inCode) return undefined;
   if (segments.length === 1 && !named) {
-    if (HOST_EXTENSIONS.has((extension as string).toLowerCase())) return undefined;
-    const fileLike =
-      /^[a-z0-9][a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.[a-z][a-z0-9]{0,9}$/.test(last) ||
-      /^[A-Z][A-Z0-9_-]+\.[a-z]{1,4}$/.test(last);
-    if (!inCode && !fileLike) return undefined;
+    const ext = extension as string;
+    const extLower = ext.toLowerCase();
+    if (HOST_EXTENSIONS.has(extLower)) return undefined;
+    const dotIdx = last.lastIndexOf('.');
+    const stem = last.slice(0, dotIdx);
+    const firstDot = last.indexOf('.');
+    const basePrefix = firstDot > 0 ? last.slice(0, firstDot) : '';
+    const isExtensionlessVariant =
+      inCode && EXTENSIONLESS.has(basePrefix) && /^[a-z][a-z0-9]{0,9}$/.test(ext);
+    const isDotfile =
+      inCode &&
+      /^\.[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9_-]+)*$/.test(stem) &&
+      /^[a-z][a-z0-9]{0,9}$/.test(ext);
+    const isAllCapsStem = /^[A-Z][A-Z0-9_-]+$/.test(stem);
+    const extOk =
+      BARE_FILE_EXTENSIONS.has(ext) ||
+      (isAllCapsStem && /^[A-Z]+$/.test(ext) && BARE_FILE_EXTENSIONS.has(extLower));
+    if (!isExtensionlessVariant && !isDotfile) {
+      if (!extOk) return undefined;
+      const proseFileLike = /^[a-z0-9][a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(stem) || isAllCapsStem;
+      if (!inCode && (!proseFileLike || ext !== extLower)) return undefined;
+    }
   }
   return path;
 }

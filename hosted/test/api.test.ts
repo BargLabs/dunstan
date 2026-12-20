@@ -12,6 +12,7 @@ import { type JsonValue, parseStrictJson } from '../../src/spec/json.js';
 import { setRetentionSql } from '../scripts/set-retention.js';
 import { type Deps, handle } from '../src/app.js';
 import { utf8 } from '../src/encoding.js';
+import type { RecordBucket } from '../src/env.js';
 import { verifySsh } from '../src/sshsig.js';
 import {
   type Answer,
@@ -31,7 +32,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.29', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.30', digest: { sha256: 'a'.repeat(64) } };
 const NOW = new Date('2026-10-04T12:00:00Z');
 // The Worker's artifact budgets (docs/hosted.md, "Artifact size").
 const WORKER_ARCHIVE_BUDGET = 24 * MiB;
@@ -48,6 +49,34 @@ function deps(answers?: Map<string, Answer>): Deps & { requests: { url: string }
     now: () => NOW,
     sleep: async () => {},
     requests: network.requests,
+  };
+}
+
+// An in-memory bucket that stamps every object it stores with one `uploaded`, as R2's put does with
+// its own clock, and answers it from put, get and list.
+function stampingBucket(uploaded: Date): RecordBucket {
+  const objects = new Map<string, string>();
+  return {
+    async put(key, value) {
+      objects.set(key, value);
+      return { key, uploaded };
+    },
+    async get(key) {
+      const value = objects.get(key);
+      return value === undefined ? null : { key, uploaded, text: async () => value };
+    },
+    async delete(keys) {
+      for (const k of typeof keys === 'string' ? [keys] : keys) objects.delete(k);
+    },
+    async list(options) {
+      const prefix = options?.prefix ?? '';
+      const keys = [...objects.keys()].filter((k) => k.startsWith(prefix));
+      return {
+        objects: keys.map((k) => ({ key: k, uploaded })),
+        delimitedPrefixes: [],
+        truncated: false,
+      };
+    },
   };
 }
 
@@ -99,7 +128,12 @@ describe('POST /v0.1/check', () => {
     );
     expect(signature.ok).toBe(true);
     expect(body.claimsTable).toContain('pass');
-    expect(body.expiresAt).toBe('2027-01-02T12:00:00.000Z');
+    // R2 stamps the object's `uploaded` with its own clock, not deps.now(): the expiry is 90 days on
+    // from that instant, the one GET /v0.1/records/:id answers below (#215).
+    const listed = (await emulated.env.RECORDS.list({ prefix: 'records/' })).objects;
+    expect(listed).toHaveLength(1);
+    const uploaded = (listed[0] as { uploaded: Date }).uploaded;
+    expect(body.expiresAt).toBe(new Date(uploaded.getTime() + 90 * 86_400_000).toISOString());
     expect(body.rerun).toMatchObject({
       file: `dunstan-example-org-example-repo-${PR}.json`,
       offline: `dunstan verify dunstan-example-org-example-repo-${PR}.json --sig dunstan-example-org-example-repo-${PR}.json.sig --allowed-signers record-signers`,
@@ -116,6 +150,32 @@ describe('POST /v0.1/check', () => {
     const again = (await fetched.json()) as Record<string, string>;
     expect(again.record).toBe(body.record);
     expect(again.signature).toBe(body.signature);
+    expect(again.expiresAt).toBe(body.expiresAt);
+  });
+
+  it("answers the stored record's expiresAt, from R2's uploaded and not a second clock reading", async () => {
+    // A bucket whose put stamps `uploaded` 106 ms before deps.now(), as R2 did for record b1d36d90…
+    // (#215): the check answered 18:48:38.988Z and the records read 18:48:38.882Z.
+    const uploaded = new Date(NOW.getTime() - 106);
+    const env = { ...emulated.env, RECORDS: stampingBucket(uploaded) };
+    const response = await handle(
+      checkRequest(key, { repository: REPO, pullRequest: PR, report: scenarioReport() }),
+      env,
+      deps(),
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { id: string; expiresAt: string };
+    const fetched = await handle(
+      new Request(`https://hosted.test/v0.1/records/${body.id}`, {
+        headers: { authorization: `Bearer ${key}` },
+      }),
+      env,
+      deps(),
+    );
+    expect(fetched.status).toBe(200);
+    const again = (await fetched.json()) as { expiresAt: string };
+    expect(again.expiresAt).toBe('2027-01-02T11:59:59.894Z');
+    expect(body.expiresAt).toBe(again.expiresAt);
   });
 
   it('gives the same record for a posted block as for its embedding as a report', async () => {

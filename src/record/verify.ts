@@ -26,7 +26,14 @@ import {
   validateGitlabRecord,
   validateRecord,
 } from '../spec/schema.js';
-import { claimsFor, type DunstanRecord, readerClaimsDigest, statementSubjects } from './build.js';
+import {
+  claimsFor,
+  type DunstanRecord,
+  readerClaimsDigest,
+  reviewChainDigest,
+  reviewChainFor,
+  statementSubjects,
+} from './build.js';
 import { CHECKER_NAME, CHECKER_VERSION } from './checker.js';
 
 export interface VerifyProblem {
@@ -122,9 +129,34 @@ export function verifyRecord(value: unknown): VerifyResult {
     statementSubjects(p.block, p.subject, draft ? evidence.sessionLogs : undefined),
   );
 
-  const claims = claimsFor(p.block, evidence, p.subject.repository);
+  // DRAFT 0.2.0 (D.18): the chain is recomputed from the recorded review blocks, the recorded block
+  // and the recorded evidence; each found block's SHA-256 from its recorded value. The claims are
+  // then recomputed with the recomputed chain, never the recorded one.
+  const chain =
+    draft && p.reviewChain !== undefined
+      ? reviewChainFor(p.block, p.reviewChain.blocks, evidence)
+      : undefined;
+  if (draft && p.reviewChain !== undefined) {
+    p.reviewChain.blocks.forEach((entry, i) => {
+      if (entry.status !== 'found') return;
+      differ(
+        `/predicate/reviewChain/blocks/${i}/sha256`,
+        entry.sha256,
+        sha256Canonical(entry.value as unknown as JsonValue),
+      );
+    });
+    differ('/predicate/reviewChain', p.reviewChain, chain ?? null);
+    differ(
+      '/predicate/digests/reviewChain',
+      p.digests.reviewChain ?? null,
+      reviewChainDigest(p.reviewChain),
+    );
+  }
+
+  const claims = claimsFor(p.block, evidence, p.subject.repository, chain);
   if (!same(p.claims, claims)) {
-    const index = claims.findIndex((c, i) => !same(c, p.claims[i]));
+    // A recomputed row past the recorded ones differs from no row (null), and is named, not thrown.
+    const index = claims.findIndex((c, i) => !same(c, p.claims[i] ?? null));
     const at = index === -1 ? claims.length : index;
     problems.push({
       member: `/predicate/claims/${at}`,

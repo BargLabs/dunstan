@@ -108,8 +108,8 @@ from the record:
 For a record that carries no figure (a later extractor or comparison, not yet measured), the line
 states none. Since extractor 0.1.2 that includes every record the running checker writes: 0.1.2 and
 0.1.3 each have figures from constructed reports only, which no record carries, and no precision
-measured on real pull requests, 0.1.4, which was reverted, has no figures at all, and 0.1.5, which
-runs now, has no figures at all yet ("Measured figures", below).
+measured on real pull requests, 0.1.4, which was reverted, has no figures at all, 0.1.5 has no
+figures at all, and 0.1.6, which runs now, has no figures at all yet ("Measured figures", below).
 
 > Advisories never affect the verdict. A possible disagreement is unverified: on the reports measured so far it usually reflected a misread of the report, not a false claim.
 
@@ -204,7 +204,8 @@ files as people do. The extraction grammar is unchanged too: extractor 0.1.1, di
 extractor's precision on that digest still holds. (Extractor 0.1.2 later changed the grammar:
 "Attribution", below; and 0.1.3 after it: "Lists, merge times and own references", below. 0.1.4
 changed it again and was reverted to 0.1.3: "Labels, used names and descriptions", below; and
-0.1.5 changed 0.1.3's: "Red-first runs, mutations and their sections", below.)
+0.1.5 changed 0.1.3's: "Red-first runs, mutations and their sections", below; and 0.1.6 required
+known extensions on bare file names: "Bare file extensions and dotted code symbols", below.)
 
 The rules are pinned by synthetic tests in `advise.test.ts`, "a file named by a bare name or a
 partial path (comparison 0.2.0)".
@@ -378,9 +379,13 @@ it ("Lists, merge times and own references", below).
 - **Path.** A repository-relative path: no leading `/`, `~` or `..`, no `//`, no trailing `/`. The
   last segment has an extension starting with a letter (`.ts`, `.json`), or is a name in
   `extensionlessFiles`. A leading hidden directory (`.github/`) is allowed. A `:line:col` or
-  `(line,col)` suffix is dropped. A bare name (no `/`) must look like a file name: lower-case
-  (`package.json`) or an all-capitals stem (`README.md`). It must not end in a host extension from
-  `hostExtensions`. An extensionless name needs inline code. Inline code lifts the bare-name rule.
+  `(line,col)` suffix is dropped. A bare name (no `/`) must not end in a host extension from
+  `hostExtensions`. An extensionless name needs inline code. Otherwise, since extractor 0.1.6, a
+  bare name must carry a lower-case extension from `bareFileExtensions` (or an all-capitals
+  extension from `bareFileExtensions` on an all-capitals stem such as `README.MD`), unless in inline
+  code it is a dotfile (`.env.local`) or an `extensionlessFiles` variant (`Dockerfile.prod`,
+  `Makefile.am`). In plain prose (outside inline code), a bare name must also have a lower-case
+  (`package.json`) or all-capitals (`README.md`) stem and a lower-case extension.
   A first segment that is a host name (`example.com/…`) is not a path.
 - **Issue.** `#N`, `owner/repo#N`, or a GitHub issue or pull request URL.
 - **SHA.** 7 to 40 hex digits holding at least one digit and one letter. An all-decimal run or user
@@ -646,6 +651,36 @@ run, a mutation or its section (0.1.5)", with negative controls whose final-stat
 read, and "not read since 0.1.5, even where it was meant". 0.1.3 proposed the false result each
 negative drops.
 
+### Bare file extensions and dotted code symbols (extractor 0.1.6)
+
+Through 0.1.5, any bare lower-case or all-capitals dotted token (`self.get`, `cache.get`,
+`LRU.get`, `JSON.load`), and any mixed-case dotted symbol inside inline code (`` `LRUCache.get` ``,
+`` `TTLStore.get` ``, `` `Format.JSON` ``), matched `repoPath` as a `file_changed` path. 0.1.6 adds
+`bareFileExtensions` (disjoint from `hostExtensions`): a bare name (no `/`, not in
+`extensionlessFiles`) counts as a file path only when:
+
+1. its lower-case extension is in `bareFileExtensions` (or both its stem and extension are
+   all-capitals and the lower-cased extension is in `bareFileExtensions`, such as `` `README.MD` ``),
+   with plain prose still requiring a lower-case or all-capitals stem and lower-case extension so
+   product names like `Node.js` outside inline code stay rejected; or
+2. inside inline code, it is a dotfile (`.env.local`, `.eslintrc.cjs`) or a variant of a name in
+   `extensionlessFiles` (`Dockerfile.prod`, `Makefile.am`).
+
+Paths containing `/` (`src/foo.custom`, `logs/server.log`) are unaffected.
+
+What the rule costs:
+
+- Bare file names without `/` whose extension is not in `bareFileExtensions` (such as `foo.custom`
+  or `README.local`) are no longer read as `file_changed` claims unless given with a directory
+  segment.
+
+Left as they were, on purpose:
+
+- Bare dotted symbols whose method name collides with a real file extension in `bareFileExtensions`
+  (`Router.go`, `Response.json`, or `Node.js` in inline code) still read as file names.
+
+Pinned by synthetic tests in `extract.test.ts`.
+
 ### The lists
 
 - `verbs.file`: added, adds, adjusted, adjusts, amended, amends, changed, changes, created, creates, deleted, deletes, edited, edits, extended, extends, fixed, fixes, modified, modifies, moved, moves, patched, patches, refactored, refactors, removed, removes, renamed, renames, replaced, replaces, reworked, reworks, rewrites, rewritten, rewrote, touched, touches, tweaked, tweaks, updated, updates
@@ -700,6 +735,7 @@ negative drops.
 - `testsNouns`: specs, suite, tests
 - `extensionlessFiles`: CODEOWNERS, Dockerfile, Gemfile, Justfile, LICENSE, Makefile, NOTICE, Procfile, Rakefile
 - `hostExtensions`: ai, app, co, com, dev, io, net, org
+- `bareFileExtensions`: astro, bash, bat, c, cc, cfg, cjs, cmake, conf, cpp, cs, csproj, css, csv, cts, cxx, dart, diff, ex, exs, fs, fsx, go, gql, gradle, graphql, groovy, h, hcl, hh, hpp, hs, htm, html, hxx, ini, j2, java, js, json, jsx, kt, kts, lean, less, lock, lua, m, md, mdx, mjs, ml, mm, mts, nix, patch, pdf, php, pl, pm, png, proto, ps1, py, r, rb, rs, rst, sass, scala, scss, sh, sln, sql, svelte, svg, swift, tex, tf, toml, ts, tsv, tsx, txt, vb, vue, xaml, xml, yaml, yml, zig, zsh
 - `logLevels`: DEBUG, ERR, ERR!, ERROR, FAIL, FATAL, INFO, OK, PASS, SKIP, TRACE, WARN, WARNING
 
 A word ending in `n't` is a negation, and a word ending in `'ll` is a modal.
@@ -749,11 +785,13 @@ and was reverted ("Labels, used names and descriptions", above); no figure of an
 for it. From 2026-10-07 the extractor that ran was 0.1.3 again, digest
 `2f9a1ed7f03e1ff68c8f719fcafc10c39b580abb1a9e9bdb268f9f5b38a14c37`. It has figures measured on
 constructed reports ("Extractor 0.1.3 on constructed reports (recall)", below), and no precision
-measured on real pull requests. The extractor that runs since 2026-11-14 is 0.1.5, digest
-`3672b6e2e63a748b505b2a970e487456ed9891cf4255fef2d25d27bbe9dfc475` ("Red-first runs, mutations and
-their sections", above). No figure of any kind is published for it, and the version 0.1.4 is not
-reused. So a record the running checker writes carries `null` for both figures, shown as
-"unmeasured", until a precision measured on real pull requests is published for 0.1.5. No figure
+measured on real pull requests. Extractor 0.1.5, digest
+`3672b6e2e63a748b505b2a970e487456ed9891cf4255fef2d25d27bbe9dfc475`, ran from 2026-11-14 ("Red-first
+runs, mutations and their sections", above). The extractor that runs since 2026-12-20 is 0.1.6,
+digest `6e2c07f2e0d5a750e0336cb039c777da9d43e3dc397e15c5115453d4eebcddad` ("Bare file extensions and
+dotted code symbols", above). No figure of any kind is published for it, and the version 0.1.4 is not reused. So
+a record the running checker writes carries `null` for both figures, shown as "unmeasured", until a
+precision measured on real pull requests is published for 0.1.6. No figure
 here is rebound to it. The `differs` figure and its base rate are bound to
 comparison 0.2.0 too. The comparison that ran from 2026-10-07 was 0.3.0 ("Paths that are not at the
 head", above), and the one that runs since 2026-10-11 is 0.4.0 ("Closes read by who closed the

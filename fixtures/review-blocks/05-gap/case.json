@@ -1,0 +1,36 @@
+{
+  "description": "The git history of 04-two-pushes, with one review block a1 -> b2 that lists b2 and not b1. The chain does not hold: head_mismatch and undeclared_file as today, and the context names b1, the first commit no block lists.",
+  "report": [
+    "Done.",
+    "",
+    "```dunstan-handback",
+    "{\"dunstan\":\"0.1\",\"headCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"filesChanged\":[\"src/a.ts\"]}",
+    "```",
+    "",
+    "```dunstan-review",
+    "{\"dunstanReview\":\"0.1\",\"fromCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"headCommit\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\",\"commits\":[{\"sha\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\",\"pushedBy\":\"reviewer\"}],\"filesChanged\":[\"src/second.ts\"]}",
+    "```",
+    ""
+  ],
+  "scenarioFrom": "04-two-pushes",
+  "expected": {
+    "predicateType": "https://barglabs.ai/dunstan/record/v0.2-draft",
+    "verdict": "fail",
+    "claims": [
+      { "id": "head:/headCommit", "verdict": "fail", "reason": "head_mismatch" },
+      { "id": "scope:/filesChanged/0", "verdict": "pass" },
+      { "id": "scope:undeclared:src/review.ts", "verdict": "fail", "reason": "undeclared_file" },
+      { "id": "scope:undeclared:src/second.ts", "verdict": "fail", "reason": "undeclared_file" }
+    ],
+    "reviewChain": {
+      "held": false,
+      "commits": 1,
+      "declaredByReview": [],
+      "mismatch": {
+        "kind": "commit_not_declared",
+        "block": 0,
+        "value": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+      }
+    }
+  }
+}

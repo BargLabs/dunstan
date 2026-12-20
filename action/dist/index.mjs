@@ -8033,6 +8033,8 @@ var BLOCK_VERSION = "0.1";
 var SUPPORTED_BLOCK_VERSIONS = [BLOCK_VERSION];
 var DRAFT_BLOCK_VERSION = "0.2-draft";
 var BLOCK_INFO_STRING = "dunstan-handback";
+var REVIEW_BLOCK_INFO_STRING = "dunstan-review";
+var REVIEW_BLOCK_VERSION = "0.1";
 var STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
 var PREDICATE_TYPE = "https://barglabs.ai/dunstan/record/v0.1";
 var DRAFT_SPEC_VERSION = "0.2.0-draft";
@@ -8777,6 +8779,118 @@ function checkDeployedAt(block, evidence) {
 }
 function checkTime(block, evidence) {
   return [...checkMergedAt(block, evidence), ...checkDeployedAt(block, evidence)];
+}
+
+// src/check/review.ts
+function ancestorsOrSelf(sha, bySha) {
+  const seen = /* @__PURE__ */ new Set();
+  const stack = [sha];
+  while (stack.length > 0) {
+    const at = stack.pop();
+    const commit = bySha.get(at);
+    if (commit === void 0 || seen.has(at)) continue;
+    seen.add(at);
+    stack.push(...commit.parents);
+  }
+  return seen;
+}
+function reviewChain(handback, blocks, evidence) {
+  const found = blocks.flatMap((b) => b.status === "found" ? [b.value] : []);
+  const commits = found.reduce((n, b) => n + b.commits.length, 0);
+  const broken = (kind, block, value) => ({
+    held: false,
+    reason: "review_chain_gap",
+    blocks: [...blocks],
+    commits,
+    declaredByReview: [],
+    head: null,
+    mismatch: { kind, block, value }
+  });
+  const invalid = blocks.findIndex((b) => b.status !== "found");
+  if (invalid !== -1) return broken("review_block_invalid", invalid, null);
+  for (let i = 0; i < found.length; i++) {
+    const from = i === 0 ? handback.headCommit : found[i - 1].headCommit;
+    const block = found[i];
+    if (block.fromCommit !== from) return broken("from_commit_differs", i, block.fromCommit);
+  }
+  const prHead = evidence.pullRequest.headSha;
+  const last = found.length - 1;
+  if (found[last].headCommit !== prHead) {
+    return broken("head_not_reached", last, prHead);
+  }
+  const rc = evidence.reviewCommits;
+  if (rc === void 0 || rc.status === "ok" && (rc.from !== handback.headCommit || rc.to !== prHead)) {
+    return broken("review_commits_unread", null, "evidence_field_unpopulated:reviewCommits");
+  }
+  if (rc.status !== "ok")
+    return broken("review_commits_unread", null, `source_unreadable:${rc.source}`);
+  if (!rc.complete) return broken("commit_list_truncated", null, null);
+  if (rc.comparison !== "ahead") return broken("start_not_ancestor", null, handback.headCommit);
+  const inPullRequest = new Set(rc.pullRequestCommits);
+  const bySha = new Map(rc.commits.map((c) => [c.sha, c]));
+  const counted2 = (c) => inPullRequest.has(c.sha) && !(c.parents.length >= 2 && c.parents.filter((p) => inPullRequest.has(p)).length === 1);
+  for (let i = 0; i < found.length; i++) {
+    const block = found[i];
+    const reached = ancestorsOrSelf(block.headCommit, bySha);
+    const before = ancestorsOrSelf(block.fromCommit, bySha);
+    const range = rc.commits.filter((c) => reached.has(c.sha) && !before.has(c.sha) && counted2(c));
+    const inRange = new Set(range.map((c) => c.sha));
+    const declared = block.commits.map((c) => c.sha);
+    const outside = declared.find((sha) => !inRange.has(sha));
+    if (outside !== void 0) return broken("commit_not_in_range", i, outside);
+    const twice = declared.find((sha, k) => declared.indexOf(sha) !== k);
+    if (twice !== void 0) return broken("commit_listed_twice", i, twice);
+    const listed3 = new Set(declared);
+    const gap = range.find((c) => !listed3.has(c.sha));
+    if (gap !== void 0) return broken("commit_not_declared", i, gap.sha);
+    const early = declared.find((sha, k) => {
+      const ancestors = ancestorsOrSelf(sha, bySha);
+      return declared.slice(k + 1).some((later2) => ancestors.has(later2));
+    });
+    if (early !== void 0) return broken("commit_order_differs", i, early);
+    const changed = /* @__PURE__ */ new Set();
+    for (const c of range) {
+      if (c.files === void 0 || c.filesComplete !== true) {
+        return broken("commit_files_truncated", i, c.sha);
+      }
+      for (const path of c.files) changed.add(path);
+    }
+    const declaredFiles = new Set(block.filesChanged);
+    const notDeclared = [...changed].filter((p) => !declaredFiles.has(p)).sort(compareCodeUnits);
+    if (notDeclared.length > 0) return broken("file_not_declared", i, notDeclared[0]);
+    const notChanged = block.filesChanged.filter((p) => !changed.has(p)).sort(compareCodeUnits);
+    if (notChanged.length > 0) return broken("file_not_changed", i, notChanged[0]);
+  }
+  const agent = evidence.agentFiles;
+  const agentRead = agent?.status === "ok" && agent.complete && agent.head === handback.headCommit;
+  const agentChanged = new Set(agent?.status === "ok" ? agent.listedByReview : []);
+  const listed2 = new Set(found.flatMap((b) => b.filesChanged).filter((p) => !agentChanged.has(p)));
+  const files = evidence.files;
+  const declaredByReview = agentRead && files?.status === "ok" ? [...new Set(files.entries.map((e) => e.path).filter((p) => listed2.has(p)))].sort(
+    compareCodeUnits
+  ) : [];
+  return {
+    held: true,
+    blocks: [...blocks],
+    commits,
+    declaredByReview,
+    head: { from: handback.headCommit, to: prHead },
+    mismatch: null
+  };
+}
+function applyReviewChain(claims, chain) {
+  if (chain === void 0 || !chain.held || chain.head === null) return [...claims];
+  const { from, to } = chain.head;
+  const covered = new Set(chain.declaredByReview);
+  return claims.flatMap((c) => {
+    if (c.check === "head" && c.reason === "head_mismatch" && c.declared === from && c.observed === to) {
+      return [pass("head", c.field, c.declared, c.observed)];
+    }
+    if (c.check === "scope" && c.reason === "undeclared_file" && typeof c.observed === "string" && covered.has(c.observed)) {
+      return [];
+    }
+    return [c];
+  });
 }
 
 // src/check/index.ts
@@ -9658,6 +9772,118 @@ async function readCloseBase(client, repository, number) {
     commits
   };
 }
+var COMPARE_PAGES = 10;
+var COMMIT_FILE_PAGES = 30;
+var COMPARISON_STATUSES = /* @__PURE__ */ new Set(["ahead", "behind", "identical", "diverged"]);
+async function readCommitFiles(client, repository, sha) {
+  const files = /* @__PURE__ */ new Set();
+  for (let page = 1; page <= COMMIT_FILE_PAGES; page++) {
+    const path = `/repos/${repository}/commits/${sha}?per_page=${PER_PAGE}&page=${page}`;
+    const read2 = await client.read("commit", path);
+    if (!read2.ok) return null;
+    let names;
+    try {
+      names = arr(obj(read2.json).files).map((f) => str(obj(f).filename));
+    } catch (e) {
+      if (!(e instanceof ShapeError)) throw e;
+      client.markParseError(`GET ${path}`);
+      return null;
+    }
+    for (const name of names) files.add(name);
+    if (names.length < PER_PAGE) {
+      return { files: [...files].sort((a, b) => a < b ? -1 : a > b ? 1 : 0), complete: true };
+    }
+  }
+  return { files: [...files].sort((a, b) => a < b ? -1 : a > b ? 1 : 0), complete: false };
+}
+async function readReviewCommits(client, repository, number, from, to) {
+  const prCommits = await readCloseBase(client, repository, number);
+  if (prCommits.status !== "ok") return { status: "unreadable", source: "pull_request_commits" };
+  const listed2 = [];
+  let comparison;
+  let total = 0;
+  let pagesRead = 0;
+  for (let page = 1; page <= COMPARE_PAGES; page++) {
+    const path = `/repos/${repository}/compare/${from}...${to}?per_page=${PER_PAGE}&page=${page}`;
+    const read2 = await client.read("compare", path);
+    if (!read2.ok) return { status: "unreadable", source: "compare" };
+    let items;
+    try {
+      const body = obj(read2.json);
+      const status = str(body.status);
+      if (!COMPARISON_STATUSES.has(status)) throw new ShapeError();
+      comparison ??= status;
+      total = int(body.total_commits);
+      items = arr(body.commits).map((item) => {
+        const c = obj(item);
+        return { sha: commitOid(c.sha), parents: arr(c.parents).map((p) => commitOid(obj(p).sha)) };
+      });
+    } catch (e) {
+      if (!(e instanceof ShapeError)) throw e;
+      client.markParseError(`GET ${path}`);
+      return { status: "unreadable", source: "compare" };
+    }
+    pagesRead = page;
+    listed2.push(...items);
+    if (items.length < PER_PAGE || listed2.length >= total) break;
+  }
+  const bySha = /* @__PURE__ */ new Map();
+  for (const c of listed2) if (!bySha.has(c.sha)) bySha.set(c.sha, c);
+  const commits = [...bySha.values()];
+  const complete = commits.length >= total && pagesRead > 0;
+  const kind = comparison;
+  if (complete && kind === "ahead") {
+    const inPullRequest = new Set(prCommits.commits);
+    for (const c of commits) {
+      const baseMerge = c.parents.length >= 2 && c.parents.filter((p) => inPullRequest.has(p)).length === 1;
+      if (!inPullRequest.has(c.sha) || baseMerge) continue;
+      const read2 = await readCommitFiles(client, repository, c.sha);
+      if (read2 === null) return { status: "unreadable", source: "commit" };
+      c.files = read2.files;
+      c.filesComplete = read2.complete;
+    }
+  }
+  return {
+    status: "ok",
+    from,
+    to,
+    comparison: kind,
+    complete,
+    pullRequestCommits: prCommits.commits,
+    commits
+  };
+}
+var COMPARE_FILE_LIMIT = 300;
+async function readAgentFiles(client, repository, base, head, listed2) {
+  if (base === null) return { status: "unpopulated", field: "base.sha" };
+  const path = `/repos/${repository}/compare/${base}...${head}?per_page=1&page=1`;
+  const read2 = await client.read("compare", path);
+  if (!read2.ok) return { status: "unreadable", source: "compare" };
+  let files;
+  let names;
+  try {
+    const body = obj(read2.json);
+    files = body.files === void 0 ? null : arr(body.files);
+    names = (files ?? []).flatMap((f) => {
+      const file = obj(f);
+      const previous = file.previous_filename;
+      return [str(file.filename), ...typeof previous === "string" ? [previous] : []];
+    });
+  } catch (e) {
+    if (!(e instanceof ShapeError)) throw e;
+    client.markParseError(`GET ${path}`);
+    return { status: "unreadable", source: "compare" };
+  }
+  const wanted = new Set(listed2);
+  const changed = new Set(names.filter((n) => wanted.has(n)));
+  return {
+    status: "ok",
+    base,
+    head,
+    complete: files !== null && files.length < COMPARE_FILE_LIMIT,
+    listedByReview: [...changed].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
+  };
+}
 var COMMIT_TRAILERS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -10284,6 +10510,22 @@ async function readEvidence(client, input2) {
     if (input2.trailers === true) {
       evidence.trailers = await readCommitTrailers(client, repository, pr.number);
     }
+    if (input2.reviewFrom !== void 0) {
+      evidence.reviewCommits = await readReviewCommits(
+        client,
+        repository,
+        pr.number,
+        input2.reviewFrom,
+        pr.headSha
+      );
+      evidence.agentFiles = await readAgentFiles(
+        client,
+        repository,
+        input2.pullRequest.baseSha ?? null,
+        input2.reviewFrom,
+        input2.reviewPaths ?? []
+      );
+    }
   }
   if (input2.pullRequestCommits === true) {
     evidence.pullRequestCommits = await readCloseBase(client, repository, pr.number);
@@ -10295,7 +10537,7 @@ async function readEvidence(client, input2) {
 // src/record/checker.ts
 import { readFileSync } from "node:fs";
 var CHECKER_NAME = "dunstan";
-var CHECKER_VERSION = "0.1.29";
+var CHECKER_VERSION = "0.1.30";
 function checkerIdentity(artifact) {
   return {
     name: CHECKER_NAME,
@@ -10570,7 +10812,7 @@ async function reportFromComment(client, repository, number, login) {
 }
 
 // src/advisory/grammar.ts
-var EXTRACTOR_VERSION = "0.1.5";
+var EXTRACTOR_VERSION = "0.1.6";
 var ADVISORY_KINDS = [
   "file_changed",
   "reference_closes",
@@ -11077,6 +11319,105 @@ var GRAMMAR = {
   ],
   // A bare name (no '/') with one of these extensions is a host name, a place, never a file.
   hostExtensions: ["ai", "app", "co", "com", "dev", "io", "net", "org"],
+  // Extensions that a bare name (no '/', not in `extensionlessFiles`, and not a dotfile or
+  // `extensionlessFiles` variant in inline code) may carry to count as a file path. Keeps common
+  // source, config, build, schema, lock, doc and asset extensions while rejecting bare dotted code
+  // symbols (`LRUCache.get`, `self.get`, `LRU.get`, `Format.JSON`, `Router.Go`). Paths containing
+  // `/` (`src/a.custom`) are unaffected (extractor 0.1.6).
+  bareFileExtensions: [
+    "astro",
+    "bash",
+    "bat",
+    "c",
+    "cc",
+    "cfg",
+    "cjs",
+    "cmake",
+    "conf",
+    "cpp",
+    "cs",
+    "csproj",
+    "css",
+    "csv",
+    "cts",
+    "cxx",
+    "dart",
+    "diff",
+    "ex",
+    "exs",
+    "fs",
+    "fsx",
+    "go",
+    "gql",
+    "gradle",
+    "graphql",
+    "groovy",
+    "h",
+    "hcl",
+    "hh",
+    "hpp",
+    "hs",
+    "htm",
+    "html",
+    "hxx",
+    "ini",
+    "j2",
+    "java",
+    "js",
+    "json",
+    "jsx",
+    "kt",
+    "kts",
+    "lean",
+    "less",
+    "lock",
+    "lua",
+    "m",
+    "md",
+    "mdx",
+    "mjs",
+    "ml",
+    "mm",
+    "mts",
+    "nix",
+    "patch",
+    "pdf",
+    "php",
+    "pl",
+    "pm",
+    "png",
+    "proto",
+    "ps1",
+    "py",
+    "r",
+    "rb",
+    "rs",
+    "rst",
+    "sass",
+    "scala",
+    "scss",
+    "sh",
+    "sln",
+    "sql",
+    "svelte",
+    "svg",
+    "swift",
+    "tex",
+    "tf",
+    "toml",
+    "ts",
+    "tsv",
+    "tsx",
+    "txt",
+    "vb",
+    "vue",
+    "xaml",
+    "xml",
+    "yaml",
+    "yml",
+    "zig",
+    "zsh"
+  ],
   // A line that starts with one of these is a log line and is not read.
   logLevels: [
     "DEBUG",
@@ -11365,6 +11706,7 @@ var CHECKS_QUALIFIERS = words(GRAMMAR.checksQualifiers);
 var TESTS_NOUNS = words(GRAMMAR.testsNouns);
 var EXTENSIONLESS = words(GRAMMAR.extensionlessFiles);
 var HOST_EXTENSIONS = words(GRAMMAR.hostExtensions);
+var BARE_FILE_EXTENSIONS = words(GRAMMAR.bareFileExtensions);
 var LOG_LEVELS = words(GRAMMAR.logLevels);
 var ANALOGUES = phrases(GRAMMAR.analogues);
 var SELF_NAMES = phrases(GRAMMAR.selfNames);
@@ -11599,9 +11941,22 @@ function repoPath(token, inCode) {
   if (segments.length > 1 && host !== void 0 && HOST_EXTENSIONS.has(host)) return void 0;
   if (segments.length === 1 && named && !inCode) return void 0;
   if (segments.length === 1 && !named) {
-    if (HOST_EXTENSIONS.has(extension.toLowerCase())) return void 0;
-    const fileLike = /^[a-z0-9][a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.[a-z][a-z0-9]{0,9}$/.test(last) || /^[A-Z][A-Z0-9_-]+\.[a-z]{1,4}$/.test(last);
-    if (!inCode && !fileLike) return void 0;
+    const ext = extension;
+    const extLower = ext.toLowerCase();
+    if (HOST_EXTENSIONS.has(extLower)) return void 0;
+    const dotIdx = last.lastIndexOf(".");
+    const stem2 = last.slice(0, dotIdx);
+    const firstDot = last.indexOf(".");
+    const basePrefix = firstDot > 0 ? last.slice(0, firstDot) : "";
+    const isExtensionlessVariant = inCode && EXTENSIONLESS.has(basePrefix) && /^[a-z][a-z0-9]{0,9}$/.test(ext);
+    const isDotfile = inCode && /^\.[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9_-]+)*$/.test(stem2) && /^[a-z][a-z0-9]{0,9}$/.test(ext);
+    const isAllCapsStem = /^[A-Z][A-Z0-9_-]+$/.test(stem2);
+    const extOk = BARE_FILE_EXTENSIONS.has(ext) || isAllCapsStem && /^[A-Z]+$/.test(ext) && BARE_FILE_EXTENSIONS.has(extLower);
+    if (!isExtensionlessVariant && !isDotfile) {
+      if (!extOk) return void 0;
+      const proseFileLike = /^[a-z0-9][a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(stem2) || isAllCapsStem;
+      if (!inCode && (!proseFileLike || ext !== extLower)) return void 0;
+    }
   }
   return path;
 }
@@ -13066,8 +13421,40 @@ function recordBlock(extract) {
 function isDraftBlock(block) {
   return block.status === "found" && block.value.dunstan === DRAFT_BLOCK_VERSION;
 }
-function claimsFor(block, evidence, repository) {
-  return block.status === "found" ? runChecks(block.value, evidence, repository) : [];
+function claimsFor(block, evidence, repository, chain) {
+  if (block.status !== "found") return [];
+  const claims = runChecks(block.value, evidence, repository);
+  return chain === void 0 ? claims : applyReviewChain(claims, chain);
+}
+function recordReviewBlock(extract) {
+  if (extract.status === "found") {
+    return {
+      status: "found",
+      sha256: extract.sha256,
+      value: extract.value
+    };
+  }
+  return {
+    status: "invalid",
+    reason: "review_block_invalid",
+    errors: extract.errors.map((e) => {
+      const error = { code: e.code };
+      if (e.pointer !== void 0) error.pointer = e.pointer;
+      if (e.keyword !== void 0) error.keyword = e.keyword;
+      return error;
+    }),
+    sha256: null,
+    value: null
+  };
+}
+function reviewChainFor(block, reviewBlocks, evidence) {
+  if (block.status !== "found" || reviewBlocks === void 0 || reviewBlocks.length === 0) {
+    return void 0;
+  }
+  return reviewChain(block.value, reviewBlocks, evidence);
+}
+function reviewChainDigest(chain) {
+  return sha256Canonical(chain);
 }
 function statementSubjects(block, subject, sessionLogs) {
   const subjects = [
@@ -13106,7 +13493,8 @@ function buildRecord(input2) {
     mergeSha: pr.mergeSha
   };
   if (input2.forge !== void 0) subject.forge = { kind: input2.forge.kind, host: input2.forge.host };
-  const claims = claimsFor(block, evidence, repository);
+  const chain = reviewChainFor(block, input2.reviewBlocks, evidence);
+  const claims = claimsFor(block, evidence, repository, chain);
   const readerClaims = input2.readerClaims?.map((c) => readReaderClaim(c, evidence, repository));
   const advisory = input2.advisory === void 0 ? void 0 : advisorySection(
     input2.advisory,
@@ -13138,11 +13526,11 @@ function buildRecord(input2) {
     }
   };
   const scans = isDraftBlock(block) || evidence.scanRecords !== void 0;
-  const draftEvidence = evidence.baseline !== void 0 || evidence.testPaths !== void 0 || evidence.trailers !== void 0 || evidence.sessionLogs !== void 0 || evidence.pullRequestCommits !== void 0;
+  const draftEvidence = evidence.baseline !== void 0 || evidence.testPaths !== void 0 || evidence.trailers !== void 0 || evidence.sessionLogs !== void 0 || evidence.pullRequestCommits !== void 0 || evidence.reviewCommits !== void 0 || evidence.agentFiles !== void 0 || chain !== void 0;
   if (input2.forge !== void 0) {
     if (readerClaims !== void 0 || advisory !== void 0 || draftEvidence || scans) {
       throw new Error(
-        "a GitLab record carries no reader claims, advisories, baseline, test paths, trailers, session logs or scans in this draft"
+        "a GitLab record carries no reader claims, advisories, baseline, test paths, trailers, session logs, review blocks or scans in this draft"
       );
     }
     record.predicateType = GITLAB_PREDICATE_TYPE;
@@ -13175,6 +13563,10 @@ function buildRecord(input2) {
   if (compared !== void 0) {
     record.predicate.sourceComparison = compared;
     record.predicate.digests.sourceComparison = sourceComparisonDigest(compared);
+  }
+  if (chain !== void 0) {
+    record.predicate.reviewChain = chain;
+    record.predicate.digests.reviewChain = reviewChainDigest(chain);
   }
   return record;
 }
@@ -13477,6 +13869,7 @@ var FILES = { "handback-block-0.1.schema.json": `{
           "type": "array",
           "items": { "$ref": "#/$defs/sourceComparison" }
         },
+        "reviewChain": { "$ref": "#/$defs/reviewChain" },
         "digests": {
           "type": "object",
           "required": ["claims", "evidence"],
@@ -13488,7 +13881,8 @@ var FILES = { "handback-block-0.1.schema.json": `{
             "advisory": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "observedClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "sessionLogVerdict": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
-            "sourceComparison": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
+            "sourceComparison": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "reviewChain": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
           }
         },
         "rerun": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/rerun" },
@@ -13519,6 +13913,12 @@ var FILES = { "handback-block-0.1.schema.json": `{
           "properties": {
             "digests": { "required": ["sourceComparison"] },
             "evidence": { "required": ["sessionLogs"] },
+            "block": { "properties": { "status": { "const": "found" } } }
+          }
+        },
+        "reviewChain": {
+          "properties": {
+            "digests": { "required": ["reviewChain"] },
             "block": { "properties": { "status": { "const": "found" } } }
           }
         }
@@ -13566,6 +13966,8 @@ var FILES = { "handback-block-0.1.schema.json": `{
           "description": "D.17: the pull request's commits, read as the close rows read them, only when a session log names a 40-hex commit that is not the head.",
           "$ref": "record-0.1.schema.json#/$defs/evidence/properties/closeEvents/properties/pullRequest"
         },
+        "reviewCommits": { "$ref": "#/$defs/reviewCommits" },
+        "agentFiles": { "$ref": "#/$defs/agentFiles" },
         "sources": {
           "type": "array",
           "items": {
@@ -14040,6 +14442,268 @@ var FILES = { "handback-block-0.1.schema.json": `{
         {
           "if": { "properties": { "verdict": { "const": "fail" } } },
           "then": { "properties": { "reasons": { "const": ["commit_not_in_pull_request"] } } }
+        }
+      ]
+    },
+    "reviewBlock": {
+      "description": "D.18: a dunstan-review block, the claim of the reviewer or operator who pushed after the head the block before it names. One JSON object with exactly these members.",
+      "type": "object",
+      "required": ["dunstanReview", "fromCommit", "headCommit", "commits", "filesChanged"],
+      "additionalProperties": false,
+      "properties": {
+        "dunstanReview": { "const": "0.1" },
+        "fromCommit": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+        "headCommit": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+        "commits": {
+          "description": "One entry per commit in fromCommit..headCommit, oldest first, a merge of the base and the base's own commits left out.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["sha", "pushedBy"],
+            "additionalProperties": false,
+            "properties": {
+              "sha": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+              "pushedBy": { "enum": ["reviewer", "operator"] }
+            }
+          }
+        },
+        "filesChanged": {
+          "description": "Every path those commits change, each once; a renamed file under its new path.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "handback-block-0.1.schema.json#/$defs/repoPath" }
+        },
+        "tests": {
+          "description": "The handback block's test entries, from a run at headCommit. Context only: no row checks it.",
+          "$ref": "handback-block-0.1.schema.json#/properties/tests"
+        }
+      }
+    },
+    "reviewBlockEntry": {
+      "description": "D.18: one review block as the record keeps it: found, with the SHA-256 over the JCS bytes of its value, or invalid, with its error codes.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "sha256", "value"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "found" },
+            "sha256": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "value": { "$ref": "#/$defs/reviewBlock" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "reason", "errors", "sha256", "value"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "invalid" },
+            "reason": { "const": "review_block_invalid" },
+            "errors": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "record-0.1.schema.json#/$defs/blockError" }
+            },
+            "sha256": { "type": "null" },
+            "value": { "type": "null" }
+          }
+        }
+      ]
+    },
+    "reviewChain": {
+      "description": "D.18: the review blocks read after the handback block, in report order, and whether they chain from the handback block's head to the pull request's head. Recorded as the reviewer's or operator's claims: never claim rows of the handback block.",
+      "type": "object",
+      "required": ["held", "blocks", "commits", "declaredByReview", "head", "mismatch"],
+      "additionalProperties": false,
+      "properties": {
+        "held": { "type": "boolean" },
+        "reason": { "const": "review_chain_gap" },
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/reviewBlockEntry" }
+        },
+        "commits": {
+          "description": "The commits the found blocks list, together.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "declaredByReview": {
+          "description": "The pull request's files a found block's filesChanged lists and the agent's own commits did not change (evidence agentFiles), in code-unit order: the undeclared_file rows dropped. Empty when the chain does not hold, and when the agent's changed files were not read in full.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "handback-block-0.1.schema.json#/$defs/repoPath" }
+        },
+        "head": {
+          "description": "When the chain holds: the handback block's head and the pull request's head it reached.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["from", "to"],
+              "additionalProperties": false,
+              "properties": {
+                "from": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+                "to": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" }
+              }
+            }
+          ]
+        },
+        "mismatch": {
+          "description": "When the chain does not hold: the first mismatch the rule finds, the index of the block it is in (null for one of no block), and the commit, path or reason it names (null for none).",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["kind", "block", "value"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "review_block_invalid",
+                    "from_commit_differs",
+                    "head_not_reached",
+                    "review_commits_unread",
+                    "commit_list_truncated",
+                    "start_not_ancestor",
+                    "commit_not_in_range",
+                    "commit_listed_twice",
+                    "commit_not_declared",
+                    "commit_order_differs",
+                    "commit_files_truncated",
+                    "file_not_declared",
+                    "file_not_changed"
+                  ]
+                },
+                "block": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
+                "value": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] }
+              }
+            }
+          ]
+        }
+      },
+      "if": { "properties": { "held": { "const": true } } },
+      "then": {
+        "not": { "required": ["reason"] },
+        "properties": { "mismatch": { "type": "null" }, "head": { "type": "object" } }
+      },
+      "else": {
+        "required": ["reason"],
+        "properties": {
+          "mismatch": { "type": "object" },
+          "head": { "type": "null" },
+          "declaredByReview": { "maxItems": 0 }
+        }
+      }
+    },
+    "reviewCommits": {
+      "description": "D.18: the commits git gives from the handback block's head to the pull request's head, read only when a review block is found. Each commit's sha and parents, and for a pull request commit that is not a merge of the base, the paths it changes, as GitHub's commit API lists them. Never a patch or a message.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "from",
+            "to",
+            "comparison",
+            "complete",
+            "pullRequestCommits",
+            "commits"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "from": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+            "to": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+            "comparison": {
+              "description": "GitHub's status of the comparison from...to.",
+              "enum": ["ahead", "behind", "identical", "diverged"]
+            },
+            "complete": {
+              "description": "false when GitHub's comparison lists fewer commits than the total it gives.",
+              "type": "boolean"
+            },
+            "pullRequestCommits": {
+              "description": "The pull request's commits, read in full, in code-unit order.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" }
+            },
+            "commits": {
+              "description": "The comparison's commits, in the order GitHub lists them (oldest first).",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["sha", "parents"],
+                "additionalProperties": false,
+                "properties": {
+                  "sha": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+                  "parents": {
+                    "type": "array",
+                    "items": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" }
+                  },
+                  "files": {
+                    "description": "In code-unit order, each once.",
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "filesComplete": { "type": "boolean" }
+                },
+                "dependentRequired": { "files": ["filesComplete"], "filesComplete": ["files"] }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "unreadable" },
+            "source": { "enum": ["compare", "pull_request_commits", "commit"] }
+          }
+        }
+      ]
+    },
+    "agentFiles": {
+      "description": "D.18: the agent's own comparison, from the pull request's base.sha to the handback block's head, read beside reviewCommits. Kept: whether its file list was read in full (false when GitHub gives no files list or lists 300, its limit), and which paths the found review blocks list are among the agent's changed files (a renamed file under both its names). Never the other paths, a patch or a message.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "base", "head", "complete", "listedByReview"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "base": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+            "head": { "$ref": "handback-block-0.1.schema.json#/$defs/commitSha" },
+            "complete": { "type": "boolean" },
+            "listedByReview": {
+              "description": "In code-unit order, each once.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "unreadable" },
+            "source": { "const": "compare" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "field"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "unpopulated" },
+            "field": { "const": "base.sha" }
+          }
         }
       ]
     },
@@ -14916,15 +15580,21 @@ function validateBlock(value) {
 }
 var draftRecord;
 var draftBlock;
+var reviewBlock;
 function draftValidators() {
-  if (draftRecord === void 0 || draftBlock === void 0) {
+  if (draftRecord === void 0 || draftBlock === void 0 || reviewBlock === void 0) {
     const ajv = createAjv();
     ajv.addSchema(readSchema(DRAFT_RECORD_SCHEMA_FILE));
     const id = schemaId(DRAFT_RECORD_SCHEMA_FILE);
     draftRecord = ajv.getSchema(id);
     draftBlock = ajv.getSchema(`${id}#/$defs/handbackBlock`);
+    reviewBlock = ajv.getSchema(`${id}#/$defs/reviewBlock`);
   }
-  return { record: draftRecord, block: draftBlock };
+  return { record: draftRecord, block: draftBlock, review: reviewBlock };
+}
+function validateReviewBlock(value) {
+  const validate = draftValidators().review;
+  return validate(value) ? [] : toSchemaErrors(validate.errors);
 }
 function validateDraftBlock(value) {
   const validate = draftValidators().block;
@@ -14938,17 +15608,24 @@ function isClosingFence(line2, fence) {
   const run = match?.[1];
   return run !== void 0 && run[0] === fence.char && run.length >= fence.length;
 }
-function scanHandbackBlocks(reportText) {
+function fenceKind(info) {
+  if (info === BLOCK_INFO_STRING) return "handback";
+  if (info === REVIEW_BLOCK_INFO_STRING) return "review";
+  return null;
+}
+function scanFences(reportText) {
   const text = reportText.startsWith("\uFEFF") ? reportText.slice(1) : reportText;
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  const blocks = [];
+  const fences = [];
   let open;
   for (const line2 of lines) {
     if (open !== void 0) {
       if (isClosingFence(line2, open)) {
-        if (open.handback) blocks.push({ content: open.lines.join("\n"), terminated: true });
+        if (open.kind !== null) {
+          fences.push({ kind: open.kind, content: open.lines.join("\n"), terminated: true });
+        }
         open = void 0;
-      } else if (open.handback) {
+      } else if (open.kind !== null) {
         open.lines.push(line2);
       }
       continue;
@@ -14958,15 +15635,15 @@ function scanHandbackBlocks(reportText) {
     if (run === void 0) continue;
     const info = (match?.[2] ?? "").replace(/^[ \t]+|[ \t]+$/g, "");
     if (run[0] === "`" && info.includes("`")) continue;
-    open = {
-      char: run[0],
-      length: run.length,
-      handback: info === BLOCK_INFO_STRING,
-      lines: []
-    };
+    open = { char: run[0], length: run.length, kind: fenceKind(info), lines: [] };
   }
-  if (open?.handback) blocks.push({ content: open.lines.join("\n"), terminated: false });
-  return blocks;
+  if (open !== void 0 && open.kind !== null) {
+    fences.push({ kind: open.kind, content: open.lines.join("\n"), terminated: false });
+  }
+  return fences;
+}
+function scanHandbackBlocks(reportText) {
+  return scanFences(reportText).filter((f) => f.kind === "handback").map(({ content, terminated }) => ({ content, terminated }));
 }
 var VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 function versionSupported(version) {
@@ -15023,6 +15700,51 @@ function extractHandbackBlock(reportText, options = {}) {
   }
   return readBlockContent(block.content, options);
 }
+function readReviewContent(content) {
+  let value;
+  try {
+    value = parseStrictJson(content);
+  } catch (e) {
+    if (e instanceof JsonReadError) {
+      const error = { code: e.code, message: e.message };
+      if (e.pointer !== void 0) error.pointer = e.pointer;
+      return { status: "invalid", errors: [error] };
+    }
+    throw e;
+  }
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const declared = value.dunstanReview;
+    if (typeof declared === "string" && VERSION.test(declared) && declared !== REVIEW_BLOCK_VERSION) {
+      return {
+        status: "invalid",
+        errors: [
+          {
+            code: "unsupported_version",
+            message: `review block declares dunstanReview ${declared}; this checker implements ${REVIEW_BLOCK_VERSION}`,
+            pointer: "/dunstanReview"
+          }
+        ]
+      };
+    }
+  }
+  const schemaErrors = validateReviewBlock(value);
+  if (schemaErrors.length > 0) return { status: "invalid", errors: schemaErrors };
+  return { status: "found", value, sha256: sha256Canonical(value) };
+}
+function extractReviewBlocks(reportText) {
+  const fences = scanFences(reportText);
+  const handbacks = fences.filter((f) => f.kind === "handback");
+  if (handbacks.length !== 1) return [];
+  const at = fences.indexOf(handbacks[0]);
+  return fences.slice(at + 1).filter((f) => f.kind === "review").map(
+    (f) => f.terminated ? readReviewContent(f.content) : {
+      status: "invalid",
+      errors: [
+        { code: "unterminated_fence", message: "a dunstan-review fence is never closed" }
+      ]
+    }
+  );
+}
 
 // src/pipeline/check-pull-request.ts
 function githubReaders(client) {
@@ -15064,6 +15786,11 @@ async function checkAt(input2, pr) {
     extractHandbackBlock(text, input2.draftBlocks === true ? { draftBlocks: true } : {})
   );
   const found = block.status === "found" ? block.value : null;
+  const reviewBlocks = input2.reviewBlocks === true && input2.block === void 0 && input2.forge === void 0 && found !== null ? extractReviewBlocks(text).map(recordReviewBlock) : [];
+  const reviewFrom = found !== null && reviewBlocks.length > 0 && reviewBlocks.every((b) => b.status === "found") ? found.headCommit : void 0;
+  const reviewPaths = [
+    ...new Set(reviewBlocks.flatMap((b) => b.status === "found" ? b.value.filesChanged : []))
+  ].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   const proposed = input2.advisory === true ? extractClaims(text) : void 0;
   const citedRuns = input2.advisory === true ? citedWorkflowRunIds(text, repository) : void 0;
   const evidence = await input2.readers.evidence({
@@ -15073,7 +15800,8 @@ async function checkAt(input2, pr) {
     excludedCheckRunIds: [...input2.excludedCheckRunIds ?? [], ...ownRuns],
     ...input2.baseTests === true ? { baseTests: true } : {},
     ...input2.trailers === true ? { trailers: true } : {},
-    ...input2.sessionLogs !== void 0 && sessionLogNeedsCommits(input2.sessionLogs.entries, pr.evidence.headSha) ? { pullRequestCommits: true } : {}
+    ...input2.sessionLogs !== void 0 && sessionLogNeedsCommits(input2.sessionLogs.entries, pr.evidence.headSha) ? { pullRequestCommits: true } : {},
+    ...reviewFrom === void 0 ? {} : { reviewFrom, reviewPaths }
   });
   if (input2.testPaths !== void 0 && input2.testPaths.length > 0 && found !== null) {
     evidence.testPaths = { patterns: [...input2.testPaths] };
@@ -15104,7 +15832,8 @@ async function checkAt(input2, pr) {
       workflowRuns,
       workflowRunsTruncated: citedRuns?.truncated ?? false
     },
-    ...input2.forge === void 0 ? {} : { forge: input2.forge }
+    ...input2.forge === void 0 ? {} : { forge: input2.forge },
+    ...reviewBlocks.length === 0 ? {} : { reviewBlocks }
   });
 }
 
@@ -15652,6 +16381,24 @@ function sessionLogVerdictLine(record) {
   const reasons = fromLogs === void 0 || fromLogs.reasons.length === 0 ? "" : ` (${fromLogs.reasons.map(printable).join(", ")})`;
   return `no handback block: verdict from ${logs}${reasons}`;
 }
+function reviewChainText(record) {
+  const chain = record.predicate.reviewChain;
+  if (chain === void 0) return void 0;
+  const n = chain.blocks.length;
+  const read2 = `${n} read, ${chain.commits} ${chain.commits === 1 ? "commit" : "commits"} declared`;
+  if (chain.held && chain.head !== null) {
+    const held = `${read2}, the chain held: the head ${chain.head.to.slice(0, 12)} was reached from the handback block's ${chain.head.from.slice(0, 12)} through them`;
+    const agent = record.predicate.evidence.agentFiles;
+    if (agent?.status !== "ok" || !agent.complete || agent.head !== chain.head.from) {
+      return `${held}; the agent's own changed files were not read in full, so no file is declared by review`;
+    }
+    const n2 = agent.listedByReview.length;
+    return n2 === 0 ? held : `${held}; ${n2} ${n2 === 1 ? "file" : "files"} a review block lists the agent's own commits also changed, still checked as the agent's`;
+  }
+  const m = chain.mismatch;
+  const what = m === null ? "" : `: ${m.kind}${m.value === null ? "" : ` ${printable(m.value)}`}${m.block === null ? "" : `, block ${m.block + 1}`}`;
+  return `${read2}, the chain did not hold (${chain.reason ?? "review_chain_gap"}${what}): the verdict is the one without them`;
+}
 var sideText = (s) => "reason" in s ? `none settled (${s.reason})` : `${s.executed} executed, ${s.skipped} skipped, ${s.failed} failed`;
 var recordName = (r) => `${r.workflow} / ${r.job}`;
 function contextText(flag) {
@@ -16051,6 +16798,7 @@ function renderSummary(outcome) {
       `| Report | ${p.report.source.kind} <code>${escapeHtml(p.report.source.locator)}</code> (sha256 <code>${p.report.sha256}</code>) |`,
       `| Block | ${blockLine(record)} |`,
       `| Verdict | <code>${p.verdict}</code>. ${VERDICT_LIMITS[p.verdict]} |`,
+      ...p.reviewChain === void 0 ? [] : [`| Review blocks | ${escapeHtml(reviewChainText(record) ?? "")} |`],
       ...contextFlags(record).map(
         (f) => `| Context (not part of the verdict) | ${escapeHtml(contextText(f))} |`
       ),
@@ -16283,7 +17031,9 @@ async function runAction(io) {
       ...assurance === void 0 ? {} : { assurance },
       advisory: inputs.advisory,
       baseTests: inputs.baseTests,
-      testPaths: inputs.testPaths
+      testPaths: inputs.testPaths,
+      // DRAFT D.18: review blocks after the handback block are always read.
+      reviewBlocks: true
     });
     const dir = join(env.RUNNER_TEMP || tmpdir(), "dunstan");
     mkdirSync(dir, { recursive: true });

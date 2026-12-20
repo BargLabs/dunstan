@@ -15,7 +15,12 @@ import {
   testCountLine,
 } from '../advisory/present.js';
 import type { Block, Claim, Evidence, Verdict } from '../check/types.js';
-import { contextFlags, contextText, sessionLogVerdictLine } from '../cli/context.js';
+import {
+  contextFlags,
+  contextText,
+  reviewChainText,
+  sessionLogVerdictLine,
+} from '../cli/context.js';
 import { VERDICT_LIMITS } from '../cli/limits.js';
 import type { DunstanRecord } from '../record/build.js';
 import { type RemedyContext, remedyFor } from '../remedy/remedies.js';
@@ -249,6 +254,10 @@ export function renderSummary(outcome: Outcome): string {
       `| Report | ${p.report.source.kind} <code>${escapeHtml(p.report.source.locator)}</code> (sha256 <code>${p.report.sha256}</code>) |`,
       `| Block | ${blockLine(record)} |`,
       `| Verdict | <code>${p.verdict}</code>. ${VERDICT_LIMITS[p.verdict]} |`,
+      // DRAFT D.18: one row under the verdict when review blocks were read.
+      ...(p.reviewChain === undefined
+        ? []
+        : [`| Review blocks | ${escapeHtml(reviewChainText(record) ?? '')} |`]),
       ...contextFlags(record).map(
         (f) => `| Context (not part of the verdict) | ${escapeHtml(contextText(f))} |`,
       ),

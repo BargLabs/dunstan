@@ -1,0 +1,38 @@
+{
+  "description": "The handback block names the pull request's head and no review block follows: passes, in a 0.1 record.",
+  "report": [
+    "Done.",
+    "",
+    "```dunstan-handback",
+    "{\"dunstan\":\"0.1\",\"headCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"filesChanged\":[\"src/a.ts\"]}",
+    "```",
+    ""
+  ],
+  "scenario": {
+    "pr": {
+      "number": 7,
+      "state": "open",
+      "merged": false,
+      "merged_at": null,
+      "merge_commit_sha": "aaaabbbbccccddddeeeeffff0000111122223333",
+      "changed_files": 1,
+      "head": { "sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1" },
+      "base": {
+        "ref": "main",
+        "sha": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+        "repo": { "full_name": "example-org/example-repo" }
+      },
+      "body": null
+    },
+    "files": [{ "filename": "src/a.ts", "status": "modified" }]
+  },
+  "expected": {
+    "predicateType": "https://barglabs.ai/dunstan/record/v0.1",
+    "verdict": "pass",
+    "claims": [
+      { "id": "head:/headCommit", "verdict": "pass" },
+      { "id": "scope:/filesChanged/0", "verdict": "pass" }
+    ],
+    "reviewChain": null
+  }
+}

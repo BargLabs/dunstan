@@ -756,8 +756,14 @@ export async function handleCheck(request: Request, env: Env, deps: Deps): Promi
       if (!(await installationActive(env.DB, installation.id))) {
         throw new HttpError(403, 'installation_unavailable', 'the installation cannot be used');
       }
-      await putRecord(env.RECORDS, installation.id, { id, record: bytes, signature });
-      expiry = expiresAt(deps.now(), installation.retentionDays).toISOString();
+      // The stored object's `uploaded`, not a second clock reading: the expiry GET /v0.1/records/:id
+      // answers for the same id (#215).
+      const uploaded = await putRecord(env.RECORDS, installation.id, {
+        id,
+        record: bytes,
+        signature,
+      });
+      expiry = expiresAt(uploaded, installation.retentionDays).toISOString();
     }
     return json({
       status: 'checked',

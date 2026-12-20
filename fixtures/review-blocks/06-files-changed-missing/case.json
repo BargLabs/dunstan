@@ -1,0 +1,63 @@
+{
+  "description": "The reviewer's b1 changes src/review.ts and src/extra.ts, and its review block lists only src/review.ts. The chain does not hold, so src/extra.ts (and src/review.ts) are undeclared_file and the head row fails, as today.",
+  "report": [
+    "Done.",
+    "",
+    "```dunstan-handback",
+    "{\"dunstan\":\"0.1\",\"headCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"filesChanged\":[\"src/a.ts\"]}",
+    "```",
+    "",
+    "```dunstan-review",
+    "{\"dunstanReview\":\"0.1\",\"fromCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"headCommit\":\"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1\",\"commits\":[{\"sha\":\"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1\",\"pushedBy\":\"reviewer\"}],\"filesChanged\":[\"src/review.ts\"]}",
+    "```",
+    ""
+  ],
+  "scenarioFrom": "03-one-review-commit",
+  "scenarioPatch": {
+    "pr": {
+      "number": 7,
+      "state": "open",
+      "merged": false,
+      "merged_at": null,
+      "merge_commit_sha": "aaaabbbbccccddddeeeeffff0000111122223333",
+      "changed_files": 3,
+      "head": { "sha": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1" },
+      "base": {
+        "ref": "main",
+        "sha": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+        "repo": { "full_name": "example-org/example-repo" }
+      },
+      "body": null
+    },
+    "files": [
+      { "filename": "src/a.ts", "status": "modified" },
+      { "filename": "src/extra.ts", "status": "added" },
+      { "filename": "src/review.ts", "status": "modified" }
+    ],
+    "commitDetails": {
+      "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1": {
+        "parents": ["a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"],
+        "files": [
+          { "filename": "src/review.ts", "status": "modified" },
+          { "filename": "src/extra.ts", "status": "added" }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "predicateType": "https://barglabs.ai/dunstan/record/v0.2-draft",
+    "verdict": "fail",
+    "claims": [
+      { "id": "head:/headCommit", "verdict": "fail", "reason": "head_mismatch" },
+      { "id": "scope:/filesChanged/0", "verdict": "pass" },
+      { "id": "scope:undeclared:src/extra.ts", "verdict": "fail", "reason": "undeclared_file" },
+      { "id": "scope:undeclared:src/review.ts", "verdict": "fail", "reason": "undeclared_file" }
+    ],
+    "reviewChain": {
+      "held": false,
+      "commits": 1,
+      "declaredByReview": [],
+      "mismatch": { "kind": "file_not_declared", "block": 0, "value": "src/extra.ts" }
+    }
+  }
+}

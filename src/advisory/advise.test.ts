@@ -52,6 +52,7 @@ const EXTRACTOR_0_1_2 = 'dfd6563a934667a80448e49b7133ade6d2473e5e13cd9d05fd52c76
 const EXTRACTOR_0_1_3 = '2f9a1ed7f03e1ff68c8f719fcafc10c39b580abb1a9e9bdb268f9f5b38a14c37';
 const EXTRACTOR_0_1_4 = '78b92a682063464faf3cf1de13123d2b232bb3575effd5f31f0e12905643d45c';
 const EXTRACTOR_0_1_5 = '3672b6e2e63a748b505b2a970e487456ed9891cf4255fef2d25d27bbe9dfc475';
+const EXTRACTOR_0_1_6 = '6e2c07f2e0d5a750e0336cb039c777da9d43e3dc397e15c5115453d4eebcddad';
 // The comparison the published differs figure was measured on. The one that runs is 0.3.0.
 const COMPARISON_0_2_0 = '0.2.0';
 
@@ -493,9 +494,10 @@ describe('a file named by a bare name or a partial path (comparison 0.2.0)', () 
   // Comparison 0.2.0 left the grammar at 0.1.1. Extractors 0.1.2, 0.1.3 and then 0.1.4 changed it
   // later, and 0.1.4 was reverted to 0.1.3. 0.1.5 changes 0.1.3's grammar, so its digest is none of
   // theirs; the version 0.1.4 is not reused.
-  it('is extractor 0.1.5, after 0.1.3; the comparison left 0.1.1 as it was', () => {
-    expect(EXTRACTOR_VERSION).toBe('0.1.5');
-    expect(EXTRACTOR).toEqual({ version: '0.1.5', digest: { sha256: EXTRACTOR_0_1_5 } });
+  it('is extractor 0.1.6, after 0.1.5; the comparison left 0.1.1 as it was', () => {
+    expect(EXTRACTOR_VERSION).toBe('0.1.6');
+    expect(EXTRACTOR).toEqual({ version: '0.1.6', digest: { sha256: EXTRACTOR_0_1_6 } });
+    expect(EXTRACTOR.digest.sha256).not.toBe(EXTRACTOR_0_1_5);
     for (const earlier of [EXTRACTOR_0_1_1, EXTRACTOR_0_1_2, EXTRACTOR_0_1_3, EXTRACTOR_0_1_4]) {
       expect(EXTRACTOR.digest.sha256).not.toBe(earlier);
     }
