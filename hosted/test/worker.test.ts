@@ -147,7 +147,7 @@ describe('the built Worker on the Workers runtime', () => {
     expect(status).toBe(200);
     expect(body).toEqual({
       status: 'ok',
-      checker: { name: 'dunstan', version: '0.1.29', digest: { sha256: built.digest } },
+      checker: { name: 'dunstan', version: '0.1.30', digest: { sha256: built.digest } },
       spec: '0.1.14',
     });
   });

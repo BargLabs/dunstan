@@ -100,16 +100,24 @@ export function validateRecord(value: unknown): SchemaError[] {
 // not among the precompiled validators: the hosted Worker writes 0.1 records only.
 let draftRecord: Validator | undefined;
 let draftBlock: Validator | undefined;
+let reviewBlock: Validator | undefined;
 
-function draftValidators(): { record: Validator; block: Validator } {
-  if (draftRecord === undefined || draftBlock === undefined) {
+function draftValidators(): { record: Validator; block: Validator; review: Validator } {
+  if (draftRecord === undefined || draftBlock === undefined || reviewBlock === undefined) {
     const ajv = createAjv();
     ajv.addSchema(readSchema(DRAFT_RECORD_SCHEMA_FILE));
     const id = schemaId(DRAFT_RECORD_SCHEMA_FILE);
     draftRecord = ajv.getSchema(id) as Validator;
     draftBlock = ajv.getSchema(`${id}#/$defs/handbackBlock`) as Validator;
+    reviewBlock = ajv.getSchema(`${id}#/$defs/reviewBlock`) as Validator;
   }
-  return { record: draftRecord, block: draftBlock };
+  return { record: draftRecord, block: draftBlock, review: reviewBlock };
+}
+
+// A review block (DRAFT 0.2.0, D.18): `$defs/reviewBlock` of the DRAFT record schema.
+export function validateReviewBlock(value: unknown): SchemaError[] {
+  const validate = draftValidators().review;
+  return validate(value) ? [] : toSchemaErrors(validate.errors);
 }
 
 export function validateDraftRecord(value: unknown): SchemaError[] {

@@ -46,6 +46,24 @@ export interface Scenario {
   commits?: Record<string, number>;
   // `${base}...${head}` -> behind_by, or an HTTP status when it is >= 400.
   compare?: Record<string, number>;
+  // DRAFT 0.2.0 (D.18): `${base}...${head}` -> the comparison's status, its commits oldest first
+  // (each with its parents) and the total GitHub gives for them, which a test can set above the
+  // commits listed to stand for a list GitHub cut short. Paged as GitHub pages it. Takes the place
+  // of `compare` for that key. `files`, when given, is the comparison's file list as GitHub answers
+  // it on the first page (the agent's own comparison, base...handback head); absent, the answer
+  // carries no `files` member.
+  compareCommits?: Record<
+    string,
+    {
+      status: string;
+      totalCommits?: number;
+      commits: { sha: string; parents: string[] }[];
+      files?: Record<string, unknown>[];
+    }
+  >;
+  // DRAFT 0.2.0 (D.18): sha -> one commit as the commit API answers it, its parents and the files
+  // it changes (as GitHub lists them, paged), or an HTTP status.
+  commitDetails?: Record<string, { parents: string[]; files: Record<string, unknown>[] } | number>;
   checkRuns?: Record<string, unknown>[];
   checkRunsStatus?: number;
   workflowRuns?: Record<string, unknown>[];
@@ -282,11 +300,40 @@ export function fakeGitHub(scenario: Scenario): FakeGitHub {
       [
         /^\/repos\/[^/]+\/[^/]+\/compare\/([0-9a-f]{40}\.\.\.[0-9a-f]{40})$/,
         (m) => {
+          const listed = scenario.compareCommits?.[m[1] as string];
+          if (listed !== undefined) {
+            const commits = listed.commits.map((c) => ({
+              sha: c.sha,
+              parents: c.parents.map((sha) => ({ sha })),
+            }));
+            return json(200, {
+              status: listed.status,
+              behind_by: listed.status === 'behind' || listed.status === 'diverged' ? 1 : 0,
+              total_commits: listed.totalCommits ?? commits.length,
+              commits: page(commits, url),
+              ...(listed.files === undefined || (url.searchParams.get('page') ?? '1') !== '1'
+                ? {}
+                : { files: listed.files }),
+            });
+          }
           const answer = scenario.compare?.[m[1] as string];
           if (answer === undefined) return json(404, { message: 'Not Found' });
           return answer >= 400
             ? json(answer, { message: 'error' })
             : json(200, { behind_by: answer });
+        },
+      ],
+      [
+        /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{40})$/,
+        (m) => {
+          const answer = scenario.commitDetails?.[m[1] as string];
+          if (answer === undefined) return json(404, { message: 'Not Found' });
+          if (typeof answer === 'number') return json(answer, { message: 'error' });
+          return json(200, {
+            sha: m[1],
+            parents: answer.parents.map((sha) => ({ sha })),
+            files: page(answer.files, url),
+          });
         },
       ],
       [

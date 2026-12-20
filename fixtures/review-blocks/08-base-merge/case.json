@@ -1,0 +1,113 @@
+{
+  "description": "After the agent's head a1, d1 merges the base (bringing in c1, which changes src/base.ts), then the reviewer pushes b1. The review block lists b1 only: the merge of the base and the base's own commit are excluded, and src/base.ts is not counted. Passes.",
+  "report": [
+    "Done.",
+    "",
+    "```dunstan-handback",
+    "{\"dunstan\":\"0.1\",\"headCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"filesChanged\":[\"src/a.ts\"]}",
+    "```",
+    "",
+    "```dunstan-review",
+    "{\"dunstanReview\":\"0.1\",\"fromCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"headCommit\":\"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1\",\"commits\":[{\"sha\":\"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1\",\"pushedBy\":\"reviewer\"}],\"filesChanged\":[\"src/review.ts\"]}",
+    "```",
+    ""
+  ],
+  "scenario": {
+    "pr": {
+      "number": 7,
+      "state": "open",
+      "merged": false,
+      "merged_at": null,
+      "merge_commit_sha": "aaaabbbbccccddddeeeeffff0000111122223333",
+      "changed_files": 2,
+      "head": { "sha": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1" },
+      "base": {
+        "ref": "main",
+        "sha": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "repo": { "full_name": "example-org/example-repo" }
+      },
+      "body": null
+    },
+    "files": [
+      { "filename": "src/a.ts", "status": "modified" },
+      { "filename": "src/review.ts", "status": "modified" }
+    ],
+    "prCommits": [
+      "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+      "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+    ],
+    "compareCommits": {
+      "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1...b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1": {
+        "status": "ahead",
+        "commits": [
+          {
+            "sha": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "parents": ["c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"]
+          },
+          {
+            "sha": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "parents": [
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+            ]
+          },
+          {
+            "sha": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "parents": ["d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"]
+          }
+        ]
+      },
+      "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1...a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1": {
+        "status": "diverged",
+        "commits": [
+          {
+            "sha": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+            "parents": ["c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"]
+          },
+          {
+            "sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "parents": ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"]
+          }
+        ],
+        "files": [{ "filename": "src/a.ts", "status": "modified" }]
+      }
+    },
+    "commitDetails": {
+      "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1": {
+        "parents": ["d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"],
+        "files": [{ "filename": "src/review.ts", "status": "modified" }]
+      },
+      "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1": {
+        "parents": ["c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"],
+        "files": [{ "filename": "src/base.ts", "status": "modified" }]
+      },
+      "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1": {
+        "parents": [
+          "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+        ],
+        "files": [{ "filename": "src/base.ts", "status": "modified" }]
+      }
+    }
+  },
+  "expected": {
+    "predicateType": "https://barglabs.ai/dunstan/record/v0.2-draft",
+    "verdict": "pass",
+    "claims": [
+      { "id": "head:/headCommit", "verdict": "pass" },
+      { "id": "scope:/filesChanged/0", "verdict": "pass" }
+    ],
+    "reviewChain": {
+      "held": true,
+      "commits": 1,
+      "declaredByReview": ["src/review.ts"],
+      "mismatch": null
+    },
+    "notRead": [
+      "GET /repos/example-org/example-repo/commits/c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "GET /repos/example-org/example-repo/commits/d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+    ]
+  }
+}

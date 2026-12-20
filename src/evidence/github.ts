@@ -14,6 +14,7 @@ import type { PathAnswer, PathObject } from '../advisory/advise.js';
 import type { WorkflowJobSummary } from '../advisory/workflow-runs.js';
 import { qualifyIssue, sameIssue } from '../check/index.js';
 import type {
+  AgentFilesEvidence,
   BaselineEvidence,
   Block,
   CheckRun,
@@ -33,6 +34,8 @@ import type {
   JunitRecord,
   PullRequestEvidence,
   ReferenceEvidence,
+  ReviewCommit,
+  ReviewCommitsEvidence,
   SarifRecord,
   ScanRecordEvidence,
   SourceKind,
@@ -538,6 +541,165 @@ async function readCloseBase(
     baseRef: read.head.baseRef,
     defaultBranch: read.head.defaultBranch,
     commits,
+  };
+}
+
+// ---------------------------------------------------------------- review commits (DRAFT D.18)
+
+// The comparison's commits are read 100 a page, up to this many pages; a comparison with more is
+// read short, and its list is recorded as not complete.
+const COMPARE_PAGES = 10;
+// GitHub's commit API lists at most 3,000 files of one commit, 100 a page here. A list that fills
+// every page may have been cut, and is recorded as not complete.
+const COMMIT_FILE_PAGES = 30;
+const COMPARISON_STATUSES = new Set(['ahead', 'behind', 'identical', 'diverged']);
+
+// The paths one commit changes, as GitHub's commit API lists them (a renamed file under its new
+// path), in code-unit order, each once. Only the file names are kept, never a patch. Null when a
+// page fails or answers in another shape.
+async function readCommitFiles(
+  client: GitHubClient,
+  repository: string,
+  sha: string,
+): Promise<{ files: string[]; complete: boolean } | null> {
+  const files = new Set<string>();
+  for (let page = 1; page <= COMMIT_FILE_PAGES; page++) {
+    const path = `/repos/${repository}/commits/${sha}?per_page=${PER_PAGE}&page=${page}`;
+    const read = await client.read('commit', path);
+    if (!read.ok) return null;
+    let names: string[];
+    try {
+      names = arr(obj(read.json).files).map((f) => str(obj(f).filename));
+    } catch (e) {
+      if (!(e instanceof ShapeError)) throw e;
+      client.markParseError(`GET ${path}`);
+      return null;
+    }
+    for (const name of names) files.add(name);
+    if (names.length < PER_PAGE) {
+      return { files: [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), complete: true };
+    }
+  }
+  return { files: [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), complete: false };
+}
+
+// The commits git gives from the handback block's head to the pull request's head (D.18): the
+// pull request's commits, read in full as the close rows read them; GitHub's comparison from...to,
+// each commit with its parents; and for each pull request commit in it that is not a merge of the
+// base, the paths it changes. Read only when a review block is found. A comparison listed short is
+// recorded as not complete, and then no commit's files are read; so is one in which `from` is not
+// an ancestor of `to`.
+export async function readReviewCommits(
+  client: GitHubClient,
+  repository: string,
+  number: number,
+  from: string,
+  to: string,
+): Promise<ReviewCommitsEvidence> {
+  const prCommits = await readCloseBase(client, repository, number);
+  if (prCommits.status !== 'ok') return { status: 'unreadable', source: 'pull_request_commits' };
+
+  const listed: ReviewCommit[] = [];
+  let comparison: string | undefined;
+  let total = 0;
+  let pagesRead = 0;
+  for (let page = 1; page <= COMPARE_PAGES; page++) {
+    const path = `/repos/${repository}/compare/${from}...${to}?per_page=${PER_PAGE}&page=${page}`;
+    const read = await client.read('compare', path);
+    if (!read.ok) return { status: 'unreadable', source: 'compare' };
+    let items: ReviewCommit[];
+    try {
+      const body = obj(read.json);
+      const status = str(body.status);
+      if (!COMPARISON_STATUSES.has(status)) throw new ShapeError();
+      comparison ??= status;
+      total = int(body.total_commits);
+      items = arr(body.commits).map((item) => {
+        const c = obj(item);
+        return { sha: commitOid(c.sha), parents: arr(c.parents).map((p) => commitOid(obj(p).sha)) };
+      });
+    } catch (e) {
+      if (!(e instanceof ShapeError)) throw e;
+      client.markParseError(`GET ${path}`);
+      return { status: 'unreadable', source: 'compare' };
+    }
+    pagesRead = page;
+    listed.push(...items);
+    if (items.length < PER_PAGE || listed.length >= total) break;
+  }
+  const bySha = new Map<string, ReviewCommit>();
+  for (const c of listed) if (!bySha.has(c.sha)) bySha.set(c.sha, c);
+  const commits = [...bySha.values()];
+  const complete = commits.length >= total && pagesRead > 0;
+  const kind = comparison as 'ahead' | 'behind' | 'identical' | 'diverged';
+
+  if (complete && kind === 'ahead') {
+    const inPullRequest = new Set(prCommits.commits);
+    for (const c of commits) {
+      const baseMerge =
+        c.parents.length >= 2 && c.parents.filter((p) => inPullRequest.has(p)).length === 1;
+      if (!inPullRequest.has(c.sha) || baseMerge) continue;
+      const read = await readCommitFiles(client, repository, c.sha);
+      if (read === null) return { status: 'unreadable', source: 'commit' };
+      c.files = read.files;
+      c.filesComplete = read.complete;
+    }
+  }
+  return {
+    status: 'ok',
+    from,
+    to,
+    comparison: kind,
+    complete,
+    pullRequestCommits: prCommits.commits,
+    commits,
+  };
+}
+
+// GitHub lists at most this many files of a comparison; a list that holds this many may have been
+// cut, and is recorded as not complete.
+const COMPARE_FILE_LIMIT = 300;
+
+// The agent's own changed files (D.18): GitHub's comparison of the pull request's base with the
+// handback block's head, its `files` list, which GitHub gives on the first page only, so the page
+// holds one commit. A path counts under its name and, for a rename, its previous name. Only the
+// paths a found review block lists are kept, in code-unit order: the chain rule reads no other. A
+// list GitHub leaves out, or one of 300 files, is recorded as not complete.
+export async function readAgentFiles(
+  client: GitHubClient,
+  repository: string,
+  base: string | null,
+  head: string,
+  listed: readonly string[],
+): Promise<AgentFilesEvidence> {
+  if (base === null) return { status: 'unpopulated', field: 'base.sha' };
+  const path = `/repos/${repository}/compare/${base}...${head}?per_page=1&page=1`;
+  const read = await client.read('compare', path);
+  if (!read.ok) return { status: 'unreadable', source: 'compare' };
+  // The files GitHub listed, or null when the answer has no `files` list.
+  let files: unknown[] | null;
+  let names: string[];
+  try {
+    const body = obj(read.json);
+    files = body.files === undefined ? null : arr(body.files);
+    names = (files ?? []).flatMap((f) => {
+      const file = obj(f);
+      const previous = file.previous_filename;
+      return [str(file.filename), ...(typeof previous === 'string' ? [previous] : [])];
+    });
+  } catch (e) {
+    if (!(e instanceof ShapeError)) throw e;
+    client.markParseError(`GET ${path}`);
+    return { status: 'unreadable', source: 'compare' };
+  }
+  const wanted = new Set(listed);
+  const changed = new Set(names.filter((n) => wanted.has(n)));
+  return {
+    status: 'ok',
+    base,
+    head,
+    complete: files !== null && files.length < COMPARE_FILE_LIMIT,
+    listedByReview: [...changed].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
   };
 }
 
@@ -1385,6 +1547,13 @@ export interface ReadEvidenceInput {
   // `pullRequestCommits`, for a session log's commit that is not the head. Read with or without a
   // block; no claim row reads it.
   pullRequestCommits?: boolean;
+  // DRAFT 0.2.0 (D.18): the handback block's head, when the report holds a review block after it.
+  // Given, and with a block, the commits from it to the pull request's head are read into
+  // `reviewCommits`. Absent, nothing is read and no section is written.
+  reviewFrom?: string;
+  // DRAFT 0.2.0 (D.18): with `reviewFrom`, the paths the found review blocks list. The agent's own
+  // comparison (base...reviewFrom) is read into `agentFiles`, keeping only these of its paths.
+  reviewPaths?: readonly string[];
 }
 
 export async function readEvidence(
@@ -1464,6 +1633,22 @@ export async function readEvidence(
     }
     if (input.trailers === true) {
       evidence.trailers = await readCommitTrailers(client, repository, pr.number);
+    }
+    if (input.reviewFrom !== undefined) {
+      evidence.reviewCommits = await readReviewCommits(
+        client,
+        repository,
+        pr.number,
+        input.reviewFrom,
+        pr.headSha,
+      );
+      evidence.agentFiles = await readAgentFiles(
+        client,
+        repository,
+        input.pullRequest.baseSha ?? null,
+        input.reviewFrom,
+        input.reviewPaths ?? [],
+      );
     }
   }
   if (input.pullRequestCommits === true) {

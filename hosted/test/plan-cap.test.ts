@@ -31,7 +31,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.29', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.30', digest: { sha256: 'a'.repeat(64) } };
 // 4 Oct 2026: the billing month is 2026-10.
 const NOW = new Date('2026-10-04T12:00:00Z');
 const MONTH = '2026-10';

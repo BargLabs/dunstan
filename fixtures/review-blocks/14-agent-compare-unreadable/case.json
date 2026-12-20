@@ -1,0 +1,33 @@
+{
+  "description": "The report and reviewer push of 03-one-review-commit, where the agent's own comparison c0...a1 answers 404, so the agent's changed files are unread. The chain holds and the head row passes, and no undeclared_file row is dropped: src/review.ts stays undeclared_file (fail closed).",
+  "reportFrom": "03-one-review-commit",
+  "scenarioFrom": "03-one-review-commit",
+  "scenarioPatch": {
+    "compareCommits": {
+      "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1...b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1": {
+        "status": "ahead",
+        "commits": [
+          {
+            "sha": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "parents": ["a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"]
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "predicateType": "https://barglabs.ai/dunstan/record/v0.2-draft",
+    "verdict": "fail",
+    "claims": [
+      { "id": "head:/headCommit", "verdict": "pass" },
+      { "id": "scope:/filesChanged/0", "verdict": "pass" },
+      { "id": "scope:undeclared:src/review.ts", "verdict": "fail", "reason": "undeclared_file" }
+    ],
+    "reviewChain": {
+      "held": true,
+      "commits": 1,
+      "declaredByReview": [],
+      "mismatch": null
+    }
+  }
+}

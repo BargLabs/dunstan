@@ -146,6 +146,8 @@ export async function check(args: string[], io: CliIo): Promise<number> {
     checker: checkerIdentity(io.artifact),
     recordFile: basename(out),
     ...(assurance === undefined ? {} : { assurance }),
+    // DRAFT D.18: review blocks after the handback block are always read on GitHub.
+    reviewBlocks: true,
     advisory: values.advisory === true,
     baseTests: values['base-tests'] === true,
     ...(values['test-paths'] === undefined

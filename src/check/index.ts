@@ -21,6 +21,14 @@ export {
   sameIssue,
   verdictClaims,
 } from './checks.js';
+export {
+  applyReviewChain,
+  type ReviewBlock,
+  type ReviewBlockRecord,
+  type ReviewChain,
+  type ReviewMismatch,
+  reviewChain,
+} from './review.js';
 export type * from './types.js';
 export { overallVerdict };
 

@@ -238,7 +238,10 @@ The answer, `200`, for a pull request that was checked:
 ```
 
 `record` is the signed record's exact bytes (its JCS form, spec section 11), as a string; save it
-byte for byte. `id` and `expiresAt` are `null` when your retention is 0.
+byte for byte. `expiresAt` is the stored record's: the instant the store gave it plus your
+retention, the same `GET /v0.1/records/:id` answers for that `id` (`hosted/test/api.test.ts`,
+"answers the stored record's expiresAt, from R2's uploaded and not a second clock reading"). `id`
+and `expiresAt` are `null` when your retention is 0.
 
 #### Session logs (DRAFT 0.2.0, spec D.17)
 
@@ -297,11 +300,16 @@ A request may also carry a coding agent's session logs, posted inline, and gets 
   arguments"). `GET /v0.1/records/:id` answers the same `rerun`
   (`hosted/test/session-logs.test.ts`, "checks a pull request with two linked logs and no block,
   and names the files to keep").
-- Observed claims and the comparison with the block are written outside the verdict, as
-  `dunstan check --session-log` writes them: with or without the logs, the verdict, the claim rows
-  and `digests.claims` are the same (`hosted/test/parity.test.ts`, "hosted parity with dunstan
-  check --session-log"). A request without session logs is answered, stored and counted byte for
-  byte as before (`hosted/test/no-session-logs.test.ts`).
+- Observed claims and the comparison with the block are written as `dunstan check --session-log`
+  writes them. For a pull request with a block, they are outside the verdict: with a block, the
+  verdict, the claim rows and `digests.claims` are the same with or without the logs. For a pull
+  request with no block, the verdict comes from the logs, by spec D.17.9's three rules (`fail` when
+  a log names a commit the pull request lacks, `pass` when nothing fails and the head is among the
+  logs' commits, `unverifiable` otherwise), and a line under the verdict says so; the claim rows
+  and `digests.claims` are still the same as without the logs. `hosted/test/parity.test.ts`,
+  "hosted parity with dunstan check --session-log", holds both cases. A request without session
+  logs is answered, stored and counted byte for byte as before, apart from `expiresAt`, which is
+  the stored record's (above) (`hosted/test/no-session-logs.test.ts`).
 
 For a pull request the service does not check (see [Plans](#plans)), the answer is also `200`, with
 no verdict and no record, and nothing is counted:

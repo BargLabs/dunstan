@@ -12,11 +12,13 @@ export interface StoredObjectBody extends StoredObject {
 }
 
 export interface RecordBucket {
+  // R2 answers the object it stored, `uploaded` by its own clock; null only for a conditional put
+  // whose condition failed, which the hosted code never makes.
   put(
     key: string,
     value: string,
     options?: { httpMetadata?: { contentType?: string } },
-  ): Promise<unknown>;
+  ): Promise<StoredObject | null>;
   get(key: string): Promise<StoredObjectBody | null>;
   delete(keys: string | string[]): Promise<void>;
   list(options?: {

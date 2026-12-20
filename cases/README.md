@@ -14,16 +14,16 @@ record no longer recomputes.
 
 Each case holds `report.md`, the report as checked, and one record per run. A checker verifies only
 the records its own version wrote (spec section 12), so each release rewrites them with its own
-build, from the repository root; these were written by checker 0.1.29, the build the npm package
-`dunstan@0.1.29` publishes (`dist/dunstan.mjs`, sha256
-`9fdd327507bae946710324ac280d25a69bd2d3631edcf5d604c813d8961e6f3e`, as `PROVENANCE.md` records):
+build, from the repository root; these were written by checker 0.1.30, the build the npm package
+`dunstan@0.1.30` publishes (`dist/dunstan.mjs`, sha256
+`1db030a8ae9d0ed5c11887e1401d9cb2e659724433a452f36ceff2fd28684192`, as `PROVENANCE.md` records):
 
 ```sh
-GITHUB_TOKEN=... npx -y dunstan@0.1.29 check --repo BargLabs/cejel --pr 408 \
+GITHUB_TOKEN=... npx -y dunstan@0.1.30 check --repo BargLabs/cejel --pr 408 \
   --report-file cases/cejel-408-closes/report.md --out cases/cejel-408-closes/record.json
 ```
 
-Check one yourself, offline: `npx -y dunstan@0.1.29 verify cases/cejel-408-closes/record.json`
+Check one yourself, offline: `npx -y dunstan@0.1.30 verify cases/cejel-408-closes/record.json`
 recomputes its claims, verdict and digests from the evidence it carries. `dunstan rerun` reads the
 pull request again, online.
 

@@ -17,6 +17,7 @@ import {
 import {
   contextFlags,
   contextText,
+  reviewChainText,
   sessionLogContextLines,
   sessionLogVerdictLine,
   sourceComparisonContextLines,
@@ -197,7 +198,11 @@ export function renderRecord(record: DunstanRecord, context: RemedyContext): str
   }
   const fromLogs = p.sessionLogVerdict;
   if (fromLogs === undefined) {
-    lines.push('', `verdict: ${p.verdict}`, VERDICT_LIMITS[p.verdict]);
+    lines.push('', `verdict: ${p.verdict}`);
+    // DRAFT D.18: one line under the verdict when review blocks were read.
+    const review = reviewChainText(record);
+    if (review !== undefined) lines.push(`review blocks: ${review}`);
+    lines.push(VERDICT_LIMITS[p.verdict]);
   } else {
     // DRAFT D.17.9: no block, so the verdict came from the session logs; then the reasons, a remedy
     // for each a person can act on, and what such a verdict shows.

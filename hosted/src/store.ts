@@ -125,16 +125,21 @@ export function expiresAt(uploaded: Date, retentionDays: number): Date {
   return new Date(uploaded.getTime() + retentionDays * DAY_MS);
 }
 
+// Stores a record and answers the stored object's `uploaded`, the instant its retention runs from
+// (getRecord and the sweep read the same one), so an expiry computed from it is the stored record's.
 export async function putRecord(
   bucket: RecordBucket,
   installationId: number,
   stored: StoredRecord,
-): Promise<void> {
-  await bucket.put(
-    recordKey(installationId, stored.id),
+): Promise<Date> {
+  const key = recordKey(installationId, stored.id);
+  const object = await bucket.put(
+    key,
     JSON.stringify({ record: stored.record, signature: stored.signature }),
     { httpMetadata: { contentType: 'application/json' } },
   );
+  if (object === null) throw new Error(`the record bucket stored nothing for ${key}`);
+  return object.uploaded;
 }
 
 // A stored record within its installation's retention, or null. One past it is deleted on the way.

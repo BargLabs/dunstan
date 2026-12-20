@@ -42,10 +42,11 @@ import {
   type Forge,
   type RecordBlock,
   recordBlock,
+  recordReviewBlock,
   rerunCommands,
 } from '../record/build.js';
 import { sessionLogNeedsCommits } from '../sessionlog/observed.js';
-import { extractHandbackBlock } from '../spec/extract.js';
+import { extractHandbackBlock, extractReviewBlocks } from '../spec/extract.js';
 import { sha256Hex } from '../spec/jcs.js';
 
 export interface EvidenceReaders {
@@ -158,6 +159,11 @@ export interface CheckPullRequestInput {
   // GitLab profile 0.1: the subject is a GitLab merge request on this host, read with
   // gitlabReaders. Absent, it is a GitHub pull request and the record is written as before.
   forge?: Forge;
+  // Read the dunstan-review blocks after a found handback block in the report text, and the commits
+  // they declare (DRAFT 0.2.0, D.18). GitHub only. `dunstan check`, the Action and the MCP tool turn
+  // it on. Off, nothing is read and the record is as before: the hosted Worker leaves it off, since
+  // its route allowlist admits neither read and it validates with the 0.1 schemas only.
+  reviewBlocks?: boolean;
 }
 
 export async function checkPullRequest(input: CheckPullRequestInput): Promise<DunstanRecord> {
@@ -179,6 +185,25 @@ async function checkAt(input: CheckPullRequestInput, pr: PullRequestRead): Promi
       extractHandbackBlock(text, input.draftBlocks === true ? { draftBlocks: true } : {}),
     );
   const found = block.status === 'found' ? block.value : null;
+  // DRAFT 0.2.0 (D.18): the review blocks after a found handback block in the report text, GitHub
+  // only. A block the caller gave as an object has no report text around it, so none is read.
+  const reviewBlocks =
+    input.reviewBlocks === true &&
+    input.block === undefined &&
+    input.forge === undefined &&
+    found !== null
+      ? extractReviewBlocks(text).map(recordReviewBlock)
+      : [];
+  // The commits are read only when every review block is found: an invalid one breaks the chain
+  // whatever git gives.
+  const reviewFrom =
+    found !== null && reviewBlocks.length > 0 && reviewBlocks.every((b) => b.status === 'found')
+      ? found.headCommit
+      : undefined;
+  // The paths the review blocks list: of the agent's own changed files, only these are kept.
+  const reviewPaths = [
+    ...new Set(reviewBlocks.flatMap((b) => (b.status === 'found' ? b.value.filesChanged : []))),
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const proposed = input.advisory === true ? extractClaims(text) : undefined;
   const citedRuns = input.advisory === true ? citedWorkflowRunIds(text, repository) : undefined;
   const evidence = await input.readers.evidence({
@@ -192,6 +217,7 @@ async function checkAt(input: CheckPullRequestInput, pr: PullRequestRead): Promi
     sessionLogNeedsCommits(input.sessionLogs.entries, pr.evidence.headSha)
       ? { pullRequestCommits: true }
       : {}),
+    ...(reviewFrom === undefined ? {} : { reviewFrom, reviewPaths }),
   });
   if (input.testPaths !== undefined && input.testPaths.length > 0 && found !== null) {
     evidence.testPaths = { patterns: [...input.testPaths] };
@@ -233,5 +259,6 @@ async function checkAt(input: CheckPullRequestInput, pr: PullRequestRead): Promi
           workflowRunsTruncated: citedRuns?.truncated ?? false,
         }),
     ...(input.forge === undefined ? {} : { forge: input.forge }),
+    ...(reviewBlocks.length === 0 ? {} : { reviewBlocks }),
   });
 }

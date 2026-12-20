@@ -25,7 +25,7 @@ handback covers what the issue asked for: an accurate report of the wrong work p
 
 ## What it runs, reads and sends
 
-The plugin starts the MCP server with `npx -y dunstan@0.1.29 mcp`, which downloads the `dunstan`
+The plugin starts the MCP server with `npx -y dunstan@0.1.30 mcp`, which downloads the `dunstan`
 package at that exact version from the npm registry. The package is one self-contained file with no
 dependencies. The server runs on your machine and reads GitHub's API directly from it: the pull
 request, its files, commits, check runs, workflow runs and artifacts, deployments, and the issues the
@@ -33,6 +33,28 @@ block references. For a GitLab merge request it reads the same evidence from the
 check names, with the optional GitLab token, which it never sends to GitHub; nor the GitHub token to
 GitLab. Every request is a read. Nothing is written to either forge or the repository, and nothing is
 sent to Barg Labs.
+
+## Changes in 0.1.30
+
+- **Review blocks (DRAFT D.18, #218).** When a reviewer or operator pushes commits onto a pull
+  request after the agent's `dunstan-handback` commit and declares them in `dunstan-review` blocks,
+  `dunstan check` follows the chain from the agent's head to the pull request head
+  (`evidence.reviewCommits` and `evidence.agentFiles`, verified offline by `dunstan verify`). A file
+  listed in a review block drops its `undeclared_file` row only when the agent's own diff
+  (`base...handback head`) was read in full and did not touch that file; any file the agent changed
+  without declaring stays `undeclared_file`, whatever a review block lists.
+- **Advisory extractor 0.1.6 (#219).** Bare file names without a `/` now require a recognised
+  extension (`bareFileExtensions`, 91 common source, config, build, lock, doc, schema and asset
+  extensions, disjoint from `hostExtensions`) with lowercase extension rules (allowing uppercase
+  only on ALL-CAPS stems such as `README.MD`), while keeping inline-code dotfiles (`.env.local`,
+  `.eslintrc.cjs`) and `extensionlessFiles` variants (`Dockerfile.prod`, `Makefile.am`). Bare dotted
+  code symbols in inline code such as `LRUCache.get`, `self.get`, `LRU.get`, `Format.JSON` and
+  `Router.Go` are no longer proposed as undeclared `file_changed` claims. Grammar digest
+  `6e2c07f2e0d5a750e0336cb039c777da9d43e3dc397e15c5115453d4eebcddad`.
+
+Also, outside this package (#214, #215, in #216): the hosted check computes `expiresAt` from the
+stored R2 object's `uploaded` timestamp rather than reading the clock a second time, and
+`docs/hosted.md` states both session-log cases (with a block and without a block under D.17.9).
 
 ## Changes in 0.1.29
 

@@ -36,7 +36,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.29', digest: { sha256: 'c'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.30', digest: { sha256: 'c'.repeat(64) } };
 const NOW = new Date('2026-10-04T12:00:00Z');
 const MiB = 1024 * 1024;
 const BASE = { repository: REPO, pullRequest: PR, block: SCENARIO_BLOCK };

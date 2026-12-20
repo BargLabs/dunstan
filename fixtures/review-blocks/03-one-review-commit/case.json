@@ -1,0 +1,88 @@
+{
+  "description": "A reviewer pushed b1 after the agent's head a1 and declared it in one review block. The agent's own comparison c0...a1 changes src/a.ts only: src/review.ts is not in the agent's diff. The chain holds: the head row passes and src/review.ts is declared by review, not undeclared_file.",
+  "report": [
+    "Done.",
+    "",
+    "```dunstan-handback",
+    "{\"dunstan\":\"0.1\",\"headCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"filesChanged\":[\"src/a.ts\"]}",
+    "```",
+    "",
+    "Reviewer push:",
+    "",
+    "```dunstan-review",
+    "{\"dunstanReview\":\"0.1\",\"fromCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"headCommit\":\"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1\",\"commits\":[{\"sha\":\"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1\",\"pushedBy\":\"reviewer\"}],\"filesChanged\":[\"src/review.ts\"]}",
+    "```",
+    ""
+  ],
+  "scenario": {
+    "pr": {
+      "number": 7,
+      "state": "open",
+      "merged": false,
+      "merged_at": null,
+      "merge_commit_sha": "aaaabbbbccccddddeeeeffff0000111122223333",
+      "changed_files": 2,
+      "head": { "sha": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1" },
+      "base": {
+        "ref": "main",
+        "sha": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+        "repo": { "full_name": "example-org/example-repo" }
+      },
+      "body": null
+    },
+    "files": [
+      { "filename": "src/a.ts", "status": "modified" },
+      { "filename": "src/review.ts", "status": "modified" }
+    ],
+    "prCommits": [
+      "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+      "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+    ],
+    "compareCommits": {
+      "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1...b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1": {
+        "status": "ahead",
+        "commits": [
+          {
+            "sha": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "parents": ["a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"]
+          }
+        ]
+      },
+      "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0...a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1": {
+        "status": "ahead",
+        "commits": [
+          {
+            "sha": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+            "parents": ["c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"]
+          },
+          {
+            "sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "parents": ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"]
+          }
+        ],
+        "files": [{ "filename": "src/a.ts", "status": "modified" }]
+      }
+    },
+    "commitDetails": {
+      "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1": {
+        "parents": ["a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"],
+        "files": [{ "filename": "src/review.ts", "status": "modified" }]
+      }
+    }
+  },
+  "expected": {
+    "predicateType": "https://barglabs.ai/dunstan/record/v0.2-draft",
+    "verdict": "pass",
+    "claims": [
+      { "id": "head:/headCommit", "verdict": "pass" },
+      { "id": "scope:/filesChanged/0", "verdict": "pass" }
+    ],
+    "reviewChain": {
+      "held": true,
+      "commits": 1,
+      "declaredByReview": ["src/review.ts"],
+      "mismatch": null
+    }
+  }
+}

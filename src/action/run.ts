@@ -238,6 +238,8 @@ export async function runAction(io: ActionIo): Promise<ActionResult> {
       advisory: inputs.advisory,
       baseTests: inputs.baseTests,
       testPaths: inputs.testPaths,
+      // DRAFT D.18: review blocks after the handback block are always read.
+      reviewBlocks: true,
     });
 
     const dir = join(env.RUNNER_TEMP || tmpdir(), 'dunstan');

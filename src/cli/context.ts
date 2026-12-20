@@ -239,6 +239,35 @@ export function sessionLogVerdictLine(record: DunstanRecord): string {
   return `no handback block: verdict from ${logs}${reasons}`;
 }
 
+// DRAFT 0.2.0 (D.18): with review blocks, how many were read, how many commits they declare, and
+// whether the chain held, with the first mismatch when it did not. Undefined for a record without
+// them. Printed under the verdict by the CLI, and as a row under the verdict by the Action.
+export function reviewChainText(record: DunstanRecord): string | undefined {
+  const chain = record.predicate.reviewChain;
+  if (chain === undefined) return undefined;
+  const n = chain.blocks.length;
+  const read = `${n} read, ${chain.commits} ${chain.commits === 1 ? 'commit' : 'commits'} declared`;
+  if (chain.held && chain.head !== null) {
+    const held = `${read}, the chain held: the head ${chain.head.to.slice(0, 12)} was reached from the handback block's ${chain.head.from.slice(0, 12)} through them`;
+    // D.18: a path the agent's own commits changed is never declared by review; unless those files
+    // were read in full, none is.
+    const agent = record.predicate.evidence.agentFiles;
+    if (agent?.status !== 'ok' || !agent.complete || agent.head !== chain.head.from) {
+      return `${held}; the agent's own changed files were not read in full, so no file is declared by review`;
+    }
+    const n = agent.listedByReview.length;
+    return n === 0
+      ? held
+      : `${held}; ${n} ${n === 1 ? 'file' : 'files'} a review block lists the agent's own commits also changed, still checked as the agent's`;
+  }
+  const m = chain.mismatch;
+  const what =
+    m === null
+      ? ''
+      : `: ${m.kind}${m.value === null ? '' : ` ${printable(m.value)}`}${m.block === null ? '' : `, block ${m.block + 1}`}`;
+  return `${read}, the chain did not hold (${chain.reason ?? 'review_chain_gap'}${what}): the verdict is the one without them`;
+}
+
 // With a block compared with session logs (DRAFT 0.2.0, D.17.8): one line per entry, at most 20, then
 // how many more, printed after the session lines. Never part of the title, the conclusion or the
 // exit status.

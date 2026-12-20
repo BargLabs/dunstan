@@ -9,7 +9,15 @@ import {
 } from '../advisory/advise.js';
 import type { ProposedClaim } from '../advisory/extract.js';
 import type { WorkflowRunCoverage } from '../advisory/workflow-runs.js';
-import { runChecks, verdictClaims } from '../check/index.js';
+import {
+  applyReviewChain,
+  type ReviewBlock,
+  type ReviewBlockRecord,
+  type ReviewChain,
+  reviewChain,
+  runChecks,
+  verdictClaims,
+} from '../check/index.js';
 import type {
   Block,
   Claim,
@@ -40,7 +48,7 @@ import {
   SPEC_VERSION,
   STATEMENT_TYPE,
 } from '../spec/constants.js';
-import type { ExtractResult } from '../spec/extract.js';
+import type { ExtractResult, ReviewExtract } from '../spec/extract.js';
 import { canonicalize, sha256Canonical } from '../spec/jcs.js';
 import type { JsonValue } from '../spec/json.js';
 import { type BlockStatus, claimsDigest, evidenceDigest, overallVerdict } from '../spec/record.js';
@@ -118,6 +126,9 @@ export interface Predicate {
   // DRAFT 0.2.0 only (D.17.8). Where a found block and the session logs differ: context, never a
   // verdict, and never part of `verdict`, `claims` or `observedClaims`.
   sourceComparison?: SourceComparison[];
+  // DRAFT 0.2.0 only (D.18). The review blocks after a found block and whether they chain to the
+  // pull request's head: the reviewer's or the operator's claims, never claim rows.
+  reviewChain?: ReviewChain;
   digests: {
     claims: string;
     evidence: string;
@@ -126,6 +137,7 @@ export interface Predicate {
     observedClaims?: string;
     sessionLogVerdict?: string;
     sourceComparison?: string;
+    reviewChain?: string;
   };
   rerun: { offline: string; online: string };
   assurance: Assurance;
@@ -179,9 +191,57 @@ export function isDraftBlock(block: RecordBlock): boolean {
   return block.status === 'found' && block.value.dunstan === DRAFT_BLOCK_VERSION;
 }
 
-// A checker that is not given a found block produces no rows (spec section 7.1).
-export function claimsFor(block: RecordBlock, evidence: Evidence, repository: string): Claim[] {
-  return block.status === 'found' ? runChecks(block.value, evidence, repository) : [];
+// A checker that is not given a found block produces no rows (spec section 7.1). A review chain
+// (DRAFT 0.2.0, D.18) changes the rows only when it holds, as applyReviewChain says.
+export function claimsFor(
+  block: RecordBlock,
+  evidence: Evidence,
+  repository: string,
+  chain?: ReviewChain,
+): Claim[] {
+  if (block.status !== 'found') return [];
+  const claims = runChecks(block.value, evidence, repository);
+  return chain === undefined ? claims : applyReviewChain(claims, chain);
+}
+
+// The record's entry for one review block (D.18). Error messages are diagnostics and are not
+// recorded, as for the handback block.
+export function recordReviewBlock(extract: ReviewExtract): ReviewBlockRecord {
+  if (extract.status === 'found') {
+    return {
+      status: 'found',
+      sha256: extract.sha256,
+      value: extract.value as unknown as ReviewBlock,
+    };
+  }
+  return {
+    status: 'invalid',
+    reason: 'review_block_invalid',
+    errors: extract.errors.map((e) => {
+      const error: RecordBlockError = { code: e.code };
+      if (e.pointer !== undefined) error.pointer = e.pointer;
+      if (e.keyword !== undefined) error.keyword = e.keyword;
+      return error;
+    }),
+    sha256: null,
+    value: null,
+  };
+}
+
+// D.18: the chain of a found block and at least one review block; otherwise none.
+export function reviewChainFor(
+  block: RecordBlock,
+  reviewBlocks: readonly ReviewBlockRecord[] | undefined,
+  evidence: Evidence,
+): ReviewChain | undefined {
+  if (block.status !== 'found' || reviewBlocks === undefined || reviewBlocks.length === 0) {
+    return undefined;
+  }
+  return reviewChain(block.value, reviewBlocks, evidence);
+}
+
+export function reviewChainDigest(chain: ReviewChain): string {
+  return sha256Canonical(chain as unknown as JsonValue);
 }
 
 // The head, the block when one is found, and (DRAFT 0.2.0, D.17) each session log, in the order
@@ -244,6 +304,10 @@ export interface BuildInput {
   // GitLab profile 0.1: given, the record is of a GitLab merge request and is written to the
   // profile; absent, it is a GitHub record exactly as before.
   forge?: Forge;
+  // DRAFT 0.2.0 (D.18): the review blocks found after the handback block, in report order. With a
+  // found block and at least one, the record is DRAFT 0.2.0 with a reviewChain member; absent or
+  // empty, the record is exactly as before.
+  reviewBlocks?: readonly ReviewBlockRecord[];
 }
 
 export function readerClaimsDigest(readerClaims: readonly ReaderClaim[]): string {
@@ -261,7 +325,8 @@ export function buildRecord(input: BuildInput): DunstanRecord {
     mergeSha: pr.mergeSha,
   };
   if (input.forge !== undefined) subject.forge = { kind: input.forge.kind, host: input.forge.host };
-  const claims = claimsFor(block, evidence, repository);
+  const chain = reviewChainFor(block, input.reviewBlocks, evidence);
+  const claims = claimsFor(block, evidence, repository, chain);
   const readerClaims = input.readerClaims?.map((c) => readReaderClaim(c, evidence, repository));
   const advisory =
     input.advisory === undefined
@@ -304,19 +369,22 @@ export function buildRecord(input: BuildInput): DunstanRecord {
     evidence.testPaths !== undefined ||
     evidence.trailers !== undefined ||
     evidence.sessionLogs !== undefined ||
-    evidence.pullRequestCommits !== undefined;
+    evidence.pullRequestCommits !== undefined ||
+    evidence.reviewCommits !== undefined ||
+    evidence.agentFiles !== undefined ||
+    chain !== undefined;
   if (input.forge !== undefined) {
     // The GitLab profile carries no reader claims, advisories, baseline or scans in this draft.
     if (readerClaims !== undefined || advisory !== undefined || draftEvidence || scans) {
       throw new Error(
-        'a GitLab record carries no reader claims, advisories, baseline, test paths, trailers, session logs or scans in this draft',
+        'a GitLab record carries no reader claims, advisories, baseline, test paths, trailers, session logs, review blocks or scans in this draft',
       );
     }
     record.predicateType = GITLAB_PREDICATE_TYPE;
     record.predicate.spec = GITLAB_SPEC_VERSION;
   }
   // A record that holds DRAFT evidence is a DRAFT record; so is one whose block is a DRAFT block
-  // (D.15).
+  // (D.15), and one with review blocks (D.18).
   if (readerClaims !== undefined || advisory !== undefined || draftEvidence || scans) {
     record.predicateType = DRAFT_PREDICATE_TYPE;
     record.predicate.spec = DRAFT_SPEC_VERSION;
@@ -349,6 +417,11 @@ export function buildRecord(input: BuildInput): DunstanRecord {
   if (compared !== undefined) {
     record.predicate.sourceComparison = compared;
     record.predicate.digests.sourceComparison = sourceComparisonDigest(compared);
+  }
+  // D.18: the review blocks, as their writers' claims, and whether they chain.
+  if (chain !== undefined) {
+    record.predicate.reviewChain = chain;
+    record.predicate.digests.reviewChain = reviewChainDigest(chain);
   }
   return record;
 }

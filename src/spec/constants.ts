@@ -17,6 +17,12 @@ export const DRAFT_BLOCK_VERSION = '0.2-draft';
 
 export const BLOCK_INFO_STRING = 'dunstan-handback';
 
+// DRAFT 0.2.0 (D.18): the info string of a review block, a fence after the handback fence in which a
+// reviewer or the operator declares the commits it pushed after the head the block before it names,
+// and the `dunstanReview` member such a block declares.
+export const REVIEW_BLOCK_INFO_STRING = 'dunstan-review';
+export const REVIEW_BLOCK_VERSION = '0.1';
+
 export const STATEMENT_TYPE = 'https://in-toto.io/Statement/v1';
 
 // Every identifier is under https://barglabs.ai/dunstan/ (spec section 9.2; decided 2026-11-16), and

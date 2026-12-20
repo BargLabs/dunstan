@@ -175,14 +175,16 @@ const FIGURES_LINE =
 // per session log (D.17, 2026-12-18), then the predicate member `sourceComparison` with its digest
 // (D.17.8, 2026-12-18; `files_not_read` by the operator's ruling the same day), then the predicate
 // member `sessionLogVerdict` with its digest and an observed claim's one `fail` (D.17.9,
-// 2026-12-19). And the 0.1 record schema gained each test-record run's optional `skipped` (spec
+// 2026-12-19), then the predicate member `reviewChain` with its digest, `$defs/reviewBlock` and the
+// evidence member `reviewCommits` (D.18, 2026-12-19), then the evidence member `agentFiles` (D.18,
+// the agent's own changed files, 2026-12-19). And the 0.1 record schema gained each test-record run's optional `skipped` (spec
 // 0.1.14); no other schema changed.
 const SCHEMA_SHA256: Record<string, string> = {
   'handback-block-0.1.schema.json':
     'f61ddacb345dc9d0529fec2d0e4d2742b9bc6c7f3b7887795f097a9671eab8ff',
   'record-0.1.schema.json': 'be4cee1c1fd827a519fc97aa555bb95665d8a7994f52789a67b5939f66aba1d6',
   'record-0.2-draft.schema.json':
-    '45d61e325a33b391acf60fdb48f1b61919097fda9a14ad353cac0f0f0704d549',
+    'c7338160e5c1a65454fbe8a84aee36c52013c201f06f94347f3285d727366c30',
   'record-gitlab-0.1.schema.json':
     '4e2214e5bb096d968bce886df4d47905a760d3dac5fb83c44c402da886469f95',
   'survey-0.1.schema.json': 'ecf312cf268c6928156bd9986fb95ee1f47c3236394f0e97e144be503298fa3c',
@@ -271,7 +273,7 @@ describe('the record does not change, but for the figure fields', () => {
     expect(COMPARISON_VERSION).toBe('0.5.0');
     expect(a?.pathsAtHead).toEqual([{ path: 'src/z.ts', status: 'ok', object: 'Blob' }]);
     expect(a?.extractor).toEqual(EXTRACTOR);
-    expect(EXTRACTOR.version).toBe('0.1.5');
+    expect(EXTRACTOR.version).toBe('0.1.6');
     expect(a?.advisories.map((x) => [x.kind, x.value, x.observed, x.note])).toEqual([
       ['file_changed', 'src/a.ts', 'src/a.ts', 'agrees'],
       ['file_changed', 'b.ts', 'pkg/b.ts', 'agrees_by_name'],
@@ -300,10 +302,12 @@ describe('the record does not change, but for the figure fields', () => {
     // comparison's name only; this report cites no commit, so no note or `observed` changed.
     // Extractor 0.1.5: the advisory digest moved (2e94790a… before) with the extractor's name and
     // digest only; no advisory of this report changed.
+    // Extractor 0.1.6: the advisory digest moved (f4e20749… before) with the extractor's name and
+    // digest only; no advisory of this report changed.
     expect(record.predicate.digests).toEqual({
       claims: '56cccb4067679d0c95cf609ad87d9ea8eae7198b330baaa9cc0babeb0991b576',
       evidence: '4f508a64cc2f97ef466366f01e6b9491d0f698b43a96817c1a6517e90bcdea09',
-      advisory: 'f4e2074955b32faf05cf42064eb5fd129614fb1a7a404343116317a46861be4c',
+      advisory: 'dfe5419400f27fb3e037196d8b42b9191b9eb90166638fc2542a873f9e375066',
     });
     // Named as extractor 0.1.1 and comparison 0.2.0, with their figures and without the answers
     // 0.3.0 records, the section is byte for byte the one pinned when the figures were published:

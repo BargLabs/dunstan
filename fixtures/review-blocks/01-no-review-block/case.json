@@ -1,0 +1,42 @@
+{
+  "description": "A reviewer pushed b1 after the agent's head a1 and declared it in no review block: head_mismatch and undeclared_file, as today, in a 0.1 record.",
+  "report": [
+    "Done.",
+    "",
+    "```dunstan-handback",
+    "{\"dunstan\":\"0.1\",\"headCommit\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"filesChanged\":[\"src/a.ts\"]}",
+    "```",
+    ""
+  ],
+  "scenario": {
+    "pr": {
+      "number": 7,
+      "state": "open",
+      "merged": false,
+      "merged_at": null,
+      "merge_commit_sha": "aaaabbbbccccddddeeeeffff0000111122223333",
+      "changed_files": 2,
+      "head": { "sha": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1" },
+      "base": {
+        "ref": "main",
+        "sha": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+        "repo": { "full_name": "example-org/example-repo" }
+      },
+      "body": null
+    },
+    "files": [
+      { "filename": "src/a.ts", "status": "modified" },
+      { "filename": "src/review.ts", "status": "modified" }
+    ]
+  },
+  "expected": {
+    "predicateType": "https://barglabs.ai/dunstan/record/v0.1",
+    "verdict": "fail",
+    "claims": [
+      { "id": "head:/headCommit", "verdict": "fail", "reason": "head_mismatch" },
+      { "id": "scope:/filesChanged/0", "verdict": "pass" },
+      { "id": "scope:undeclared:src/review.ts", "verdict": "fail", "reason": "undeclared_file" }
+    ],
+    "reviewChain": null
+  }
+}
