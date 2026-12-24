@@ -15,6 +15,7 @@ import {
   sessionLogRemedyFor,
 } from '../remedy/remedies.js';
 import {
+  ciFailureContextLines,
   contextFlags,
   contextText,
   reviewChainText,
@@ -213,6 +214,9 @@ export function renderRecord(record: DunstanRecord, context: RemedyContext): str
     }
     lines.push(SESSION_LOG_VERDICT_LIMITS[p.verdict]);
   }
+  // DRAFT D.19: the CI failures the block does not declare, after the verdict and never part of it.
+  const ci = ciFailureContextLines(record);
+  if (ci.length > 0) lines.push('', ...ci);
   // DRAFT D.16: what the commits declare, after the verdict and never part of it.
   const trailers = trailerContextLines(record);
   if (trailers.length > 0) {

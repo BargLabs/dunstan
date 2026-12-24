@@ -486,6 +486,25 @@ export interface SourceComparison {
   sessionIds: string[];
 }
 
+// DRAFT 0.2.0 only (D.19): a CI failure at the declared head, and whether the block declares it. A
+// counted check run (section 7.5) that completed with a conclusion outside the closed list of
+// conclusions that do not fail, or a candidate run of a declared `junit` record with failed test
+// cases. `declared`: the block declares `checks` (a check run), or the record's `tests` entry
+// declares `failures` (a record); the claim rows settle those.
+export type CiFailure =
+  | { kind: 'check_run'; id: number; name: string; conclusion: string | null; declared: boolean }
+  | { kind: 'test_record'; record: JunitRecord; runId: number; failed: number; declared: boolean };
+
+// DRAFT 0.2.0 only (D.19): the finding `dunstan check --ci-failures` records beside the verdict and
+// never in it. `reason` only on `unverifiable`. `countedCheckRuns` is null when the check runs could
+// not be counted (unread or absent).
+export interface CiFailures {
+  state: 'not_declared' | 'unverifiable' | 'declared' | 'none';
+  reason?: string;
+  countedCheckRuns: number | null;
+  failures: CiFailure[];
+}
+
 export type CheckName = 'head' | 'scope' | 'reference' | 'count' | 'time';
 
 export interface Claim {

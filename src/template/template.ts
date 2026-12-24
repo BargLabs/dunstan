@@ -75,13 +75,13 @@ export interface Template {
   notes: string[];
 }
 
-interface GitResult {
+export interface GitResult {
   ok: boolean;
   stdout: string;
   stderr: string;
 }
 
-function git(cwd: string, args: string[]): GitResult {
+export function git(cwd: string, args: string[]): GitResult {
   try {
     const stdout = execFileSync('git', args, {
       cwd,
@@ -100,14 +100,15 @@ function git(cwd: string, args: string[]): GitResult {
 
 const SHA = /^[0-9a-f]{40}$/;
 
-function commitOf(cwd: string, ref: string): string | undefined {
+export function commitOf(cwd: string, ref: string): string | undefined {
   const r = git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   const sha = r.stdout.trim();
   return r.ok && SHA.test(sha) ? sha : undefined;
 }
 
-// The remote's default branch, as origin/HEAD names it: "origin/main".
-function defaultBase(cwd: string, caller: Caller): string {
+// The remote's default branch, as origin/HEAD names it: "origin/main". `dunstan session-log` finds
+// its default base the same way.
+export function defaultBase(cwd: string, caller: Caller): string {
   const r = git(cwd, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
   const ref = r.stdout.trim();
   if (!r.ok || !ref.startsWith('refs/remotes/')) {

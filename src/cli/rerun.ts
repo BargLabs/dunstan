@@ -186,6 +186,7 @@ export async function rerun(args: string[], io: CliIo): Promise<number> {
         sessionLogNeedsCommits(sessionLogs.entries, pr.evidence.headSha)
           ? { pullRequestCommits: true }
           : {}),
+        ...(sessionLogs === undefined ? {} : { sessionLogs: true }),
       }),
   );
   if (old.evidence.testPaths !== undefined) {

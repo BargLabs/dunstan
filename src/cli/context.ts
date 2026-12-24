@@ -17,6 +17,10 @@
 // With commit trailers (DRAFT 0.2.0, D.16), what the commits declare: a session log's link and
 // who they say helped. Printed after the verdict, by trailerContextLines.
 //
+// With the CI-failures finding (DRAFT 0.2.0, D.19), a CI failure at the head the block does not
+// declare, or that every one is declared, none was found, or the reads cannot say. Printed after the
+// verdict, by ciFailureContextLines.
+//
 // With session logs (DRAFT 0.2.0, D.17), how many observed claims each session has and how many the
 // pull request holds. Printed after the verdict, by sessionLogContextLines. And where the block and
 // the logs differ (D.17.8), printed after those lines, by sourceComparisonContextLines. With no block,
@@ -266,6 +270,51 @@ export function reviewChainText(record: DunstanRecord): string | undefined {
       ? ''
       : `: ${m.kind}${m.value === null ? '' : ` ${printable(m.value)}`}${m.block === null ? '' : `, block ${m.block + 1}`}`;
   return `${read}, the chain did not hold (${chain.reason ?? 'review_chain_gap'}${what}): the verdict is the one without them`;
+}
+
+// With the CI-failures finding (DRAFT 0.2.0, D.19): the lines printed after the verdict. A failure
+// the block does not declare is always named "not mentioned in the handback block", never "in the
+// report": the report's prose is not read. Names a check run gives are printed escaped.
+export function ciFailureContextLines(record: DunstanRecord): string[] {
+  const p = record.predicate;
+  const finding = p.ciFailures;
+  if (finding === undefined || p.block.status !== 'found') return [];
+  const at = p.block.value.headCommit.slice(0, 12);
+  switch (finding.state) {
+    case 'unverifiable':
+      return [`CI failures: unverifiable (${finding.reason ?? 'unknown'}).`];
+    case 'declared':
+      return [
+        'CI failures: declared in the handback block (the checks and tests rows settle them).',
+      ];
+    case 'none':
+      return [
+        `CI failures: none at ${at} (${finding.countedCheckRuns ?? 0} counted check runs, all completed).`,
+      ];
+  }
+  const lines: string[] = [];
+  const runs = finding.failures.filter((f) => f.kind === 'check_run' && !f.declared);
+  if (runs.length > 0) {
+    const named = runs
+      .map((f) =>
+        f.kind === 'check_run'
+          ? `${printable(f.name)} (${f.conclusion === null ? 'no conclusion' : printable(f.conclusion)})`
+          : '',
+      )
+      .join(', ');
+    lines.push(
+      `CI failure not mentioned in the handback block: ${runs.length} failing check run(s) at ${at}: ${named}; the block declares no checks. Not part of the verdict; the report's prose is not read.`,
+    );
+  }
+  for (const f of finding.failures) {
+    if (f.kind !== 'test_record' || f.declared) continue;
+    const r = f.record;
+    const name = [r.workflow, r.job, r.artifact, r.path].map(printable).join(' / ');
+    lines.push(
+      `CI failure not mentioned in the handback block: record ${name}, run ${f.runId}: ${f.failed} failed; its tests entry declares no failures. Not part of the verdict.`,
+    );
+  }
+  return lines;
 }
 
 // With a block compared with session logs (DRAFT 0.2.0, D.17.8): one line per entry, at most 20, then

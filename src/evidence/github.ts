@@ -1543,10 +1543,19 @@ export interface ReadEvidenceInput {
   // DRAFT 0.2.0 (D.16): also read the pull request's commit message bodies and keep their trailers,
   // into `trailers`. Off by default; it changes no 0.1 section and no claim row reads it.
   trailers?: boolean;
+  // DRAFT 0.2.0 (D.19): read the check runs at the head even when the block declares no `checks`,
+  // for the CI-failures finding. The read is section 6's, made once: when `checks` is declared it is
+  // the read that already happens. Off by default; no claim row reads it beyond `checks`.
+  ciFailures?: boolean;
   // DRAFT 0.2.0 (D.17): also read the pull request's commits, as the close rows read them, into
   // `pullRequestCommits`, for a session log's commit that is not the head. Read with or without a
   // block; no claim row reads it.
   pullRequestCommits?: boolean;
+  // DRAFT 0.2.0 (D.17.10): session logs were given. With no block, the pull request's files are
+  // read, once, by the same function and route a block reads them by, so a log's `file_written`
+  // claims can be settled. Nothing else a block needs is read. With a block it changes nothing: the
+  // files are read for the block, as before.
+  sessionLogs?: boolean;
   // DRAFT 0.2.0 (D.18): the handback block's head, when the report holds a review block after it.
   // Given, and with a block, the commits from it to the pull request's head are read into
   // `reviewCommits`. Absent, nothing is read and no section is written.
@@ -1580,7 +1589,7 @@ export async function readEvidence(
     if (closeTargetRefs.length > 0) {
       evidence.closeEvents = await readCloseEvents(client, repository, pr.number, closeTargetRefs);
     }
-    if (block.checks !== undefined) {
+    if (block.checks !== undefined || input.ciFailures === true) {
       evidence.checkRuns = await readCheckRuns(
         client,
         repository,
@@ -1650,6 +1659,8 @@ export async function readEvidence(
         input.reviewPaths ?? [],
       );
     }
+  } else if (input.sessionLogs === true) {
+    evidence.files = await readFiles(client, repository, pr);
   }
   if (input.pullRequestCommits === true) {
     evidence.pullRequestCommits = await readCloseBase(client, repository, pr.number);

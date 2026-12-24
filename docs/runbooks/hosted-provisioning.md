@@ -87,8 +87,7 @@ Migration `0003_billing_plan.sql` adds `plan` and `billing_revision` to `install
 installation made before it is `operator` and keeps working as it did. Migration
 `0004_trial_free_cap.sql` adds `trial_ends_at` to `installations` and the tables `claim_meter_prs`
 (the usage ledger) and `free_cap_leases`. Apply 0004 before deploying the Worker that reads them.
-Signal A of the hosted selection reads the plain variable `AGENT_ACCOUNTS`, a JSON list of GitHub
-logins, if the operator sets one; unset, signal A is not read. Check that 0004 landed:
+Check that 0004 landed:
 
 ```sh
 pnpm exec wrangler d1 execute dunstan-hosted --remote --config hosted/wrangler.toml \
@@ -96,6 +95,22 @@ pnpm exec wrangler d1 execute dunstan-hosted --remote --config hosted/wrangler.t
 ```
 
 The list must end with `expires_at` and `repository`.
+
+Signal A of the hosted selection reads the agent-account list `hosted/agent-accounts.json`, a JSON
+list of GitHub logins, published on `main` in BargLabs/dunstan with each release. The Worker reads
+it from its build, so it needs no variable. The plain variable `AGENT_ACCOUNTS`, if the operator
+sets one, overrides the file; set but not a JSON list of logins, signal A is not read, and the file
+is not used in its place. A change to the list lands in the development repository like steps 2
+and 5, and takes effect with the next deploy.
+
+darz-hosted reads the same list as its variable `DARZ_AGENT_ACCOUNTS`. Set it from the file, from
+the root of darz-hosted's checkout, with `$DUNSTAN` the path of this checkout:
+
+```sh
+jq -c . "$DUNSTAN/hosted/agent-accounts.json" | pnpm exec wrangler secret put DARZ_AGENT_ACCOUNTS
+```
+
+Set it again whenever the file changes.
 
 ## 3. The GitHub App, from the committed manifest
 

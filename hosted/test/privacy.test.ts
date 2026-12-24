@@ -3,7 +3,10 @@
 // recorded responses that carry author and committer names and emails, diff patches and file URLs;
 // none of them reaches the record, the stored object or the response.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { fakeGitHub, type Scenario } from '../../src/__tests__/fake-github.js';
 import { GitHubClient } from '../../src/evidence/http.js';
 import { checkPullRequest, githubReaders } from '../../src/pipeline/check-pull-request.js';
 import { serializeRecord } from '../../src/record/build.js';
@@ -19,6 +22,7 @@ import {
   PR,
   postedFixtureLog,
   REPO,
+  ROOT,
   recorded,
   SCENARIO_BLOCK,
   SESSION_LOG_ROOT,
@@ -316,6 +320,134 @@ describe('the path query keeps only the type', () => {
     const bytes = serializeRecord(record);
     for (const needle of [CONTENT, 'PRIVATE_LINE', 'byteSize', 'isBinary', OID]) {
       expect(bytes).not.toContain(needle);
+    }
+  });
+});
+
+// DRAFT D.18: REST commit and compare answers used for review blocks carry author/committer names,
+// emails, commit messages and diff patches; none of them reaches the record, stored object or
+// response.
+describe('what the hosted tier keeps of review-block reads', () => {
+  const AUTHOR_NAME = 'Ada Lovelace';
+  const AUTHOR_EMAIL = 'ada@example.org';
+  const AUTHOR_LOGIN = 'ada-reviewer';
+  const COMMITTER_NAME = 'Charles Babbage';
+  const COMMITTER_EMAIL = 'charles@example.org';
+  const COMMITTER_LOGIN = 'charles-committer';
+  const COMMIT_MSG = 'Fix secret review note for Lisbon deployment';
+  const DIFF_PATCH = '@@ -1,2 +1,3 @@\n+const REVIEW_SECRET = "never-stored";';
+  const REPORT_PROSE = 'Private reviewer rationale for the Lisbon roll-forward.';
+
+  let env: Emulated;
+  let key: string;
+  beforeAll(async () => {
+    env = await emulators();
+    const app = fakeNetwork();
+    const depsInit = { checker: CHECKER, network: app.fetch, now: () => new Date() };
+    await handle(await webhook('installation', installationPayload('created')), env.env, depsInit);
+    key = await issueKey(env.env.DB);
+  });
+  afterAll(async () => {
+    await env.mf.dispose();
+  });
+
+  it('keeps no author or committer name, email, login, commit message, patch or report prose', async () => {
+    const app = fakeNetwork();
+    const fixture = JSON.parse(
+      readFileSync(join(ROOT, 'fixtures/review-blocks/03-one-review-commit/case.json'), 'utf8'),
+    ) as { report: string[]; scenario: Scenario };
+    const gh = fakeGitHub(fixture.scenario);
+    const network = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const path = new URL(url).pathname;
+      if (path.startsWith('/app/')) return app.fetch(input, init);
+      const res = await gh.fetch(input, init);
+      if (!res.ok) return res;
+      const body = (await res.json()) as Record<string, unknown>;
+      if (path.includes('/commits/') || path.includes('/compare/')) {
+        body.author = { login: AUTHOR_LOGIN };
+        body.committer = { login: COMMITTER_LOGIN };
+        body.commit = {
+          author: { name: AUTHOR_NAME, email: AUTHOR_EMAIL },
+          committer: { name: COMMITTER_NAME, email: COMMITTER_EMAIL },
+          message: COMMIT_MSG,
+        };
+        if (Array.isArray(body.files)) {
+          for (const f of body.files as Record<string, unknown>[]) f.patch = DIFF_PATCH;
+        }
+        if (Array.isArray(body.commits)) {
+          for (const c of body.commits as Record<string, unknown>[]) {
+            c.author = { login: AUTHOR_LOGIN };
+            c.committer = { login: COMMITTER_LOGIN };
+            c.commit = {
+              author: { name: AUTHOR_NAME, email: AUTHOR_EMAIL },
+              committer: { name: COMMITTER_NAME, email: COMMITTER_EMAIL },
+              message: COMMIT_MSG,
+            };
+          }
+        }
+      }
+      return new Response(JSON.stringify(body), {
+        status: res.status,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      });
+    }) as typeof fetch;
+
+    const logged: unknown[][] = [];
+    const spies = (['log', 'error', 'warn', 'info', 'debug'] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation((...args: unknown[]) => {
+        logged.push(args);
+      }),
+    );
+    let answer: Response;
+    try {
+      answer = await handle(
+        checkRequest(key, {
+          repository: REPO,
+          pullRequest: 7,
+          report: `${REPORT_PROSE}\n\n${fixture.report.join('\n')}`,
+        }),
+        env.env,
+        { checker: CHECKER, network, now: () => new Date('2026-12-19T09:00:00Z') },
+      );
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
+    expect(answer.status).toBe(200);
+    const text = await answer.text();
+    const listed = await env.env.RECORDS.list({ prefix: 'records/' });
+    expect(listed.objects).toHaveLength(1);
+    const storedObj =
+      (await (await env.env.RECORDS.get(listed.objects[0]?.key as string))?.text()) ?? '';
+    const tables = await env.env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'",
+    ).all<{ name: string }>();
+    const rows: string[] = [];
+    for (const { name } of tables.results) {
+      const all = await env.env.DB.prepare(`SELECT * FROM ${name}`).all();
+      rows.push(`${name} ${JSON.stringify(all.results)}`);
+    }
+    const logText = logged.map((args) => args.map(String).join(' ')).join('\n');
+    const record = JSON.parse(JSON.parse(storedObj).record);
+    expect(record.predicate.reviewChain?.held).toBe(true);
+    const needles = [
+      AUTHOR_NAME,
+      AUTHOR_EMAIL,
+      AUTHOR_LOGIN,
+      COMMITTER_NAME,
+      COMMITTER_EMAIL,
+      COMMITTER_LOGIN,
+      COMMIT_MSG,
+      DIFF_PATCH,
+      'REVIEW_SECRET',
+      REPORT_PROSE,
+      'Reviewer push:',
+    ];
+    for (const needle of needles) {
+      expect(text, `response: ${needle}`).not.toContain(needle);
+      expect(storedObj, `stored: ${needle}`).not.toContain(needle);
+      expect(rows.join('\n'), `D1: ${needle}`).not.toContain(needle);
+      expect(logText, `console: ${needle}`).not.toContain(needle);
     }
   });
 });

@@ -299,7 +299,7 @@ export function checkReferences(block: Block, evidence: Evidence, repository: st
 
 // ---------------------------------------------------------------- 7.5 counts
 
-function sameRecord(a: JunitRecord, b: JunitRecord): boolean {
+export function sameRecord(a: JunitRecord, b: JunitRecord): boolean {
   return (
     a.kind === b.kind &&
     a.workflow === b.workflow &&

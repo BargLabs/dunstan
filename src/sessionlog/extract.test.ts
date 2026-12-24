@@ -315,6 +315,7 @@ describe('determinism, and no model, network or clock', () => {
           [
             './rules.json',
             './extract.js',
+            './claude-code.js',
             '../check/types.js',
             '../spec/jcs.js',
             '../spec/json.js',
@@ -364,5 +365,80 @@ describe('the Claude Code converter', () => {
 
   it('refuses a line that is not JSON', () => {
     expect(() => convert('{"type":')).toThrow(/line 1/);
+  });
+});
+
+// DRAFT 0.2.0 (D.17.10): the form `dunstan session-log` writes. Paths are relative to the
+// repository's root and commands are named by class and pattern; a log without the marker is read
+// exactly as before.
+describe('a trimmed log (dunstanSessionLog "0.1")', () => {
+  const event = (tool: string, id: string, input: Record<string, string>) => [
+    { eventId: `${id}a`, event: 'preToolUse', tool_name: tool, tool_use_id: id, tool_input: input },
+    {
+      eventId: `${id}b`,
+      event: 'postToolUse',
+      tool_name: tool,
+      tool_use_id: id,
+      tool_input: input,
+    },
+  ];
+  const trimmedLog = (marker: boolean, timeline: unknown[]) =>
+    log({
+      ...(marker ? { dunstanSessionLog: '0.1' } : {}),
+      sessionId: 's',
+      provider: { harness: { name: 'claude-code' } },
+      timeline,
+    });
+  const timeline = [
+    ...event('Write', 'w1', { file_path: 'src/a.ts' }),
+    ...event('Write', 'w2', { file_path: '../outside.md' }),
+    ...event('Write', 'w3', { file_path: '/abs/src/a.ts' }),
+    ...event('Bash', 'b1', { commandClass: 'test', commandPattern: 'test.package-manager' }),
+    ...event('Bash', 'b2', { commandClass: 'build', commandPattern: 'test.package-manager' }),
+    ...event('Bash', 'b3', { commandClass: 'unclassified' }),
+    ...event('Bash', 'b4', { commandClass: 'lint' }),
+  ];
+
+  it('maps a relative path as it is, never one with .. or an absolute one', () => {
+    const entry = readSessionLog(trimmedLog(true, timeline), { root: ROOT });
+    expect(entry.events.filter((e) => e.paths).map((e) => e.paths?.[0]?.repoPath)).toEqual([
+      'src/a.ts',
+      null,
+      null,
+    ]);
+    expect(entry.counts.unmappedPaths).toBe(2);
+  });
+
+  it('reads a class back only with a pattern of that class; anything else is unclassified', () => {
+    const entry = readSessionLog(trimmedLog(true, timeline), {});
+    expect(entry.events.filter((e) => e.class).map((e) => [e.class, e.pattern])).toEqual([
+      ['test', 'test.package-manager'],
+      ['unclassified', undefined],
+      ['unclassified', undefined],
+      ['unclassified', undefined],
+    ]);
+    expect(entry.counts.unclassifiedCommands).toBe(3);
+  });
+
+  it('without the marker, a log is read as before: relative paths unmapped, no class read', () => {
+    const entry = readSessionLog(trimmedLog(false, timeline), { root: ROOT });
+    expect(entry.events.filter((e) => e.paths).map((e) => e.paths?.[0]?.repoPath)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect(entry.events.filter((e) => e.class)).toEqual([]);
+  });
+
+  it('no hand-written fixture carries the marker, so each reads as on main', () => {
+    for (const name of readdirSync(LOGS).filter((f) => f.endsWith('.json'))) {
+      expect(JSON.parse(bytes(name).toString('utf8')), name).not.toHaveProperty(
+        'dunstanSessionLog',
+      );
+    }
+  });
+
+  it('the rules, and so their digest, are unchanged', () => {
+    expect(RULES_ID.version).toBe('session-log-rules-0.1.0');
   });
 });

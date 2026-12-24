@@ -73,8 +73,8 @@ import {
   upsertLedger,
 } from './meter.js';
 import {
+  agentAccountsFor,
   type PullRequestFacts,
-  parseAgentAccounts,
   readPullRequest,
   type Selection,
   selectPullRequest,
@@ -147,6 +147,9 @@ export interface CheckRequest {
   repository: string;
   pullRequest: number;
   report: Report;
+  // True when the caller sent `report` text (which may carry dunstan-review blocks); false when
+  // the caller sent `block` as a JSON object, which never reads review blocks (D.18).
+  reviewBlocks: boolean;
   sessionLogs?: PostedSessionLogs;
 }
 
@@ -363,6 +366,7 @@ export function parseCheckRequest(
         locator: reportSource ?? `POST /v0.1/check#${report !== undefined ? 'report' : 'block'}`,
       },
     },
+    reviewBlocks: report !== undefined,
     ...(sessionLogs === undefined ? {} : { sessionLogs }),
   };
 }
@@ -517,6 +521,7 @@ async function runCheck(
       report: async (_: PullRequestRead) => request.report,
       checker: deps.checker,
       recordFile: recordFileName(repository, number),
+      ...(request.reviewBlocks ? { reviewBlocks: true } : {}),
       ...(request.sessionLogs === undefined
         ? {}
         : {
@@ -578,7 +583,7 @@ async function selectionOf(
   if (read.ok) {
     return {
       facts: read.facts,
-      selection: selectPullRequest(read.facts, parseAgentAccounts(env.AGENT_ACCOUNTS)),
+      selection: selectPullRequest(read.facts, agentAccountsFor(env.AGENT_ACCOUNTS)),
     };
   }
   const where = `${request.repository}#${request.pullRequest}`;

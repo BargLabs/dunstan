@@ -25,7 +25,7 @@ handback covers what the issue asked for: an accurate report of the wrong work p
 
 ## What it runs, reads and sends
 
-The plugin starts the MCP server with `npx -y dunstan@0.1.30 mcp`, which downloads the `dunstan`
+The plugin starts the MCP server with `npx -y dunstan@0.1.31 mcp`, which downloads the `dunstan`
 package at that exact version from the npm registry. The package is one self-contained file with no
 dependencies. The server runs on your machine and reads GitHub's API directly from it: the pull
 request, its files, commits, check runs, workflow runs and artifacts, deployments, and the issues the
@@ -33,6 +33,28 @@ block references. For a GitLab merge request it reads the same evidence from the
 check names, with the optional GitLab token, which it never sends to GitHub; nor the GitHub token to
 GitLab. Every request is a read. Nothing is written to either forge or the repository, and nothing is
 sent to Barg Labs.
+
+## Changes in 0.1.31
+
+- **A Claude Code session, with no handback block (DRAFT D.17.10, #233).** `dunstan session-log`
+  converts a Claude Code transcript, on the machine the agent ran on, into a session log that holds
+  no command text and no path outside the repository, and names the commits git confirms the session
+  made. `dunstan check --session-log` with no block now reads the pull request's file list, so each
+  write the session records is settled against it. `pass` from logs shows that the head commit came
+  from the logged session and that no commit the log names is missing from the pull request; it does
+  not check test counts or the report's prose. A commit a person makes in the same second as one of
+  the agent's shell calls, or one the agent's own rebase rewrites, is counted as the session's.
+  Given a transcript itself, `dunstan check --session-log` refuses it and prints the
+  `dunstan session-log` command to run.
+- **CI failures the block does not declare (DRAFT D.19, #231).** `dunstan check --ci-failures` reads
+  the check runs at the head even when the block declares no `checks`, and prints and records a
+  failure the block does not declare beside the verdict. It is never part of the verdict. The option
+  is on the command line only, and is refused for a GitLab merge request.
+
+Also, outside this package: the hosted check reads `dunstan-review` blocks as `dunstan check` does
+(#221), and reads its list of agent accounts from `hosted/agent-accounts.json` (#224).
+`docs/hosted.md` says where not to keep a session log, which can carry secrets its sharer cannot see
+(#223).
 
 ## Changes in 0.1.30
 

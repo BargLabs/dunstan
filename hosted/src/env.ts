@@ -58,8 +58,9 @@ export interface Env {
   RECORD_SIGNING_KEY: string;
   // The principal records are signed as; docs/security/record-signers lists its key.
   RECORD_SIGNER: string;
-  // The agent-account list for selection signal A: a JSON list of GitHub logins (selection.ts). A
-  // plain variable the operator may set; unset, signal A is not read.
+  // An override of the agent-account list for selection signal A: a JSON list of GitHub logins
+  // (selection.ts). A plain variable the operator may set. Unset or empty, the Worker reads the
+  // published list, hosted/agent-accounts.json, from its build; set but invalid, A is not read.
   AGENT_ACCOUNTS?: string;
 }
 

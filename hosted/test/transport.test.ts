@@ -251,6 +251,9 @@ describe('the route allowlist', () => {
       `/repos/${REPO}/issues/17`,
       `/repos/${REPO}/git/commits/${CITED}`,
       `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=1`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=1&page=1`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=100&page=2`,
+      `/repos/${REPO}/commits/${HEAD}?per_page=100&page=1`,
       `/repos/${REPO}/commits/${HEAD}/check-runs?filter=latest&per_page=100&page=1`,
       `/repos/${REPO}/actions/runs?head_sha=${HEAD}&per_page=100&page=2`,
       `/repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${HEAD}&per_page=100&page=1`,
@@ -460,6 +463,78 @@ describe('the route allowlist', () => {
       expect(route.path.source).not.toMatch(
         /blobs|trees|contents|readme|archive|tarball|zipball|raw/,
       );
+    }
+  });
+
+  // DRAFT D.18: exactly three new GitHub reads for review blocks (REST commit files, paged compare,
+  // and first-page compare for the agent's own files). Every near miss is refused.
+  it('admits the three D.18 review-block routes only in their exact form and refuses near misses', () => {
+    for (const path of [
+      `/repos/${REPO}/commits/${HEAD}?per_page=100&page=1`,
+      `/repos/${REPO}/commits/${HEAD}?per_page=100&page=30`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=100&page=1`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=100&page=10`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=1&page=1`,
+      // Existing compare route stays admitted unchanged.
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=1`,
+    ]) {
+      expect(checkRoute('GET', `${API}${path}`, undefined, MEDIA_TYPE).method, path).toBe('GET');
+    }
+
+    for (const path of [
+      `/repos/${REPO}/commits/${HEAD}`,
+      `/repos/${REPO}/commits/${HEAD}?per_page=1&page=1`,
+      `/repos/${REPO}/commits/${HEAD}?per_page=100`,
+      `/repos/${REPO}/commits/${HEAD}?per_page=100&page=0`,
+      `/repos/${REPO}/commits/${HEAD}?per_page=100&page=1&extra=1`,
+      `/repos/${REPO}/commits/${HEAD}/comments?per_page=100&page=1`,
+      `/repos/${REPO}/commits/${HEAD}/status?per_page=100&page=1`,
+      `/repos/${REPO}/commits/main?per_page=100&page=1`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=1&page=2`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=50&page=1`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=100`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=100&page=0`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=100&page=1&extra=1`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}/extra?per_page=100&page=1`,
+      `/repos/${REPO}/compare/main...${HEAD}?per_page=1&page=1`,
+      `/repos/${REPO}/compare/${CITED}..${HEAD}?per_page=100&page=1`,
+    ]) {
+      expect(() => checkRoute('GET', `${API}${path}`, undefined, MEDIA_TYPE), path).toThrow(
+        RouteRefused,
+      );
+    }
+
+    for (const path of [
+      `/repos/${REPO}/commits/${HEAD}?per_page=100&page=1`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=100&page=1`,
+      `/repos/${REPO}/compare/${CITED}...${HEAD}?per_page=1&page=1`,
+    ]) {
+      for (const accept of ['application/vnd.github.diff', 'application/vnd.github.patch']) {
+        expect(
+          () => checkRoute('GET', `${API}${path}`, undefined, accept),
+          `${path} ${accept}`,
+        ).toThrow(RouteRefused);
+      }
+      expect(() => checkRoute('POST', `${API}${path}`, '{}', MEDIA_TYPE), `POST ${path}`).toThrow(
+        RouteRefused,
+      );
+      expect(
+        () => checkRoute('GET', `${API}${path}`, 'body', MEDIA_TYPE),
+        `GET body ${path}`,
+      ).toThrow(RouteRefused);
+      expect(
+        () =>
+          checkRoute(
+            'GET',
+            `${API}${path.replace(HEAD, HEAD.toUpperCase())}`,
+            undefined,
+            MEDIA_TYPE,
+          ),
+        `uppercase ${path}`,
+      ).toThrow(RouteRefused);
+      // None of the three routes follows redirects.
+      expect(checkRoute('GET', `${API}${path}`, undefined, MEDIA_TYPE).redirectsTo).toBeUndefined();
     }
   });
 });

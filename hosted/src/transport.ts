@@ -6,10 +6,11 @@
 // only where its route allows: the artifact download's, to Actions storage, and the issue read's, to
 // another issue on the API.
 //
-// The App holds Contents: read because GitHub requires it for the git-database commit and compare
-// endpoints (docs/hosted.md, "Contents: read"). This guard is what keeps that permission to commit
-// existence and ancestry, and the type of the object at a path: no route that returns a file's
-// contents is on the list, and the four GraphQL routes admit only their own fixed query.
+// The App holds Contents: read because GitHub requires it for the commit and compare endpoints
+// (docs/hosted.md, "Contents: read"). This guard is what keeps that permission to commit existence,
+// ancestry, commit/compare file paths (D.18 review blocks), and the type of the object at a path:
+// no route that returns a file's contents is on the list, and the four GraphQL routes admit only
+// their own fixed query.
 
 import {
   CLOSE_BASE_QUERY,
@@ -119,7 +120,16 @@ export const ROUTES: readonly Route[] = [
   route('repository', 'GET', `/repos/${REPO}`),
   route('issue', 'GET', `/repos/${REPO}/issues/${NUM}`, { redirectsTo: 'issue' }),
   route('commit (git database)', 'GET', `/repos/${REPO}/git/commits/${SHA}`),
+  // DRAFT D.18 (review blocks): each review commit's changed-file paths, the paged comparison from
+  // handback head to pull request head, and the first-page comparison from base to handback head.
+  route('commit files', 'GET', `/repos/${REPO}/commits/${SHA}\\?${PAGE}`),
   route('compare', 'GET', `/repos/${REPO}/compare/${SHA}\\.\\.\\.${SHA}\\?per_page=1`),
+  route('compare (paged)', 'GET', `/repos/${REPO}/compare/${SHA}\\.\\.\\.${SHA}\\?${PAGE}`),
+  route(
+    'compare (first page)',
+    'GET',
+    `/repos/${REPO}/compare/${SHA}\\.\\.\\.${SHA}\\?per_page=1&page=1`,
+  ),
   route('check runs', 'GET', `/repos/${REPO}/commits/${SHA}/check-runs\\?filter=latest&${PAGE}`),
   // Spec 0.1.4, amended 2026-10-13: the workflow run of each check run's suite.
   route(

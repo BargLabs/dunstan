@@ -3,10 +3,11 @@
 // those of `dunstan check` on the same report, and both equal the acceptance run's (the line CI
 // compares across machines). The hosted record also verifies offline and carries a good signature.
 
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fakeGitHub, type Scenario } from '../../src/__tests__/fake-github.js';
 import {
   determinismLine,
   FIXTURE_REPOSITORY,
@@ -30,6 +31,7 @@ import {
   type Emulated,
   emulators,
   fakeNetwork,
+  HEAD,
   installationPayload,
   issueKey,
   PR,
@@ -43,7 +45,7 @@ import {
 } from './support.js';
 
 const cases = [...loadCases('controls'), ...loadCases('planted')];
-const CHECKER = { name: 'dunstan', version: '0.1.30', digest: { sha256: '0'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.31', digest: { sha256: '0'.repeat(64) } };
 
 function stubbedReaders(c: FixtureCase): EvidenceReaders {
   return {
@@ -408,5 +410,293 @@ describe('two logs linked by parentSessionId, through the recorded GitHub', () =
     const same = { rerun: false, readAt: false };
     expect(comparable(again, same)).toBe(comparable(hosted, same));
     expect(again.predicate.digests).toEqual(hosted.predicate.digests);
+  });
+});
+
+// ---------------------------------------------------------------- no block, a file list (D.17.10)
+
+// A report with no block and a log in the form `dunstan session-log` writes, through the recorded
+// GitHub over the real GuardedTransport: the hosted check reads the pull request's files, once, by
+// the shared reader and the route its allowlist already admits, and writes the predicate `dunstan
+// check --session-log` writes. The log is made here: it writes file1.txt, the recorded pull
+// request's one file, runs the tests and names the recorded head.
+describe('no block and a file list, through the recorded GitHub (D.17.10)', () => {
+  const trimmed = new TextEncoder().encode(
+    `${JSON.stringify({
+      dunstanSessionLog: '0.1',
+      sessionId: 'session-hosted-no-block',
+      parentSessionId: null,
+      provider: { harness: { name: 'claude-code' }, models: [{ name: 'example-model' }] },
+      affectedEntities: [{ gitCommit: HEAD }],
+      timeline: [
+        ['preToolUse', 'Write', 't1', { file_path: 'file1.txt' }],
+        ['postToolUse', 'Write', 't1', { file_path: 'file1.txt' }],
+        [
+          'preToolUse',
+          'Bash',
+          't2',
+          { commandClass: 'test', commandPattern: 'test.package-manager' },
+        ],
+        [
+          'postToolUse',
+          'Bash',
+          't2',
+          { commandClass: 'test', commandPattern: 'test.package-manager' },
+        ],
+      ].map(([event, tool_name, tool_use_id, tool_input], i) => ({
+        eventId: `e${i + 1}`,
+        event,
+        ts: `2026-12-24T10:00:0${i}Z`,
+        tool_name,
+        tool_use_id,
+        tool_input,
+      })),
+    })}\n`,
+  );
+  const NO_BLOCK_REPORT = 'Done: file1.txt changed and the tests pass.\n';
+
+  it('reads the file list once and writes the predicate dunstan check --session-log writes', async () => {
+    const network = fakeNetwork();
+    const response = await handle(
+      checkRequest(key, {
+        repository: REPO,
+        pullRequest: PR,
+        report: NO_BLOCK_REPORT,
+        sessionLogs: [postedLog(trimmed, 'runs/900/session.json')],
+      }),
+      emulated.env,
+      { checker: CHECKER, network: network.fetch, now: () => new Date() },
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Checked;
+    const hosted = JSON.parse(body.record) as DunstanRecord;
+    const paths = network.requests.map((r) => `${r.method} ${new URL(r.url).pathname}`);
+    expect(paths.filter((p) => p === `GET /repos/${REPO}/pulls/${PR}/files`)).toHaveLength(1);
+    expect(paths.filter((p) => p === 'POST /graphql')).toEqual([]);
+
+    expect(hosted.predicate.block.status).toBe('missing');
+    expect(hosted.predicate.evidence.files).toMatchObject({ status: 'ok', complete: true });
+    expect(
+      hosted.predicate.observedClaims?.map((c) => [c.kind, c.value, c.verdict, c.reason]),
+    ).toEqual([
+      ['file_written', 'file1.txt', 'pass', undefined],
+      ['command_run', 'test', 'unverifiable', 'command_local_only'],
+      ['commit_produced', HEAD, 'pass', undefined],
+    ]);
+    expect(hosted.predicate.sessionLogVerdict).toEqual({ verdict: 'pass', reasons: [] });
+
+    const localDir = mkdtempSync(join(tmpdir(), 'dunstan-hosted-no-block-'));
+    const report = join(localDir, 'report.md');
+    writeFileSync(report, NO_BLOCK_REPORT);
+    const log = join(localDir, 'session.json');
+    writeFileSync(log, trimmed);
+    const local = await cliWithLogs(
+      ['--repo', REPO, '--pr', String(PR), '--report-file', report, '--session-log', log],
+      join(localDir, recordFileName(REPO, PR)),
+      { fetch: fakeNetwork().fetch, env: { GITHUB_TOKEN: 'ghs_test' } },
+    );
+    expect(comparable(hosted, { readAt: false })).toBe(comparable(local, { readAt: false }));
+    expect(body.verdict).toBe('pass');
+    expect(validateDraftRecord(hosted)).toEqual([]);
+    expect(verifyRecord(hosted).problems).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- review blocks (DRAFT D.18)
+
+// Every case in fixtures/review-blocks/ runs through POST /v0.1/check over the real GuardedTransport
+// and githubReaders against the fixture's recorded GitHub scenario, and must match `dunstan check`
+// on verdict, claim rows, digests and reviewChain.
+interface ReviewFixtureCase {
+  description: string;
+  report?: string[];
+  reportFrom?: string;
+  scenario?: Scenario;
+  scenarioFrom?: string;
+  scenarioPatch?: Partial<Scenario>;
+}
+
+const REVIEW_FIXTURES = new URL('../../fixtures/review-blocks/', import.meta.url);
+const REVIEW_NAMES = readdirSync(REVIEW_FIXTURES, { withFileTypes: true })
+  .filter((d) => d.isDirectory())
+  .map((d) => d.name)
+  .sort();
+
+function readReviewCase(name: string): ReviewFixtureCase {
+  return JSON.parse(
+    readFileSync(new URL(`${name}/case.json`, REVIEW_FIXTURES), 'utf8'),
+  ) as ReviewFixtureCase;
+}
+
+function reviewReportOf(name: string): string {
+  const c = readReviewCase(name);
+  if (c.reportFrom !== undefined) return reviewReportOf(c.reportFrom);
+  return (c.report ?? []).join('\n');
+}
+
+function reviewScenarioOf(name: string): Scenario {
+  const c = readReviewCase(name);
+  const base =
+    c.scenarioFrom === undefined ? (c.scenario as Scenario) : reviewScenarioOf(c.scenarioFrom);
+  return { ...structuredClone(base), ...structuredClone(c.scenarioPatch ?? {}) };
+}
+
+function reviewNetwork(scenario: Scenario): typeof fetch {
+  const app = fakeNetwork();
+  const gh = fakeGitHub(scenario);
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (new URL(url).pathname.startsWith('/app/')) return app.fetch(input, init);
+    return gh.fetch(input, init);
+  }) as typeof fetch;
+}
+
+describe('hosted parity with dunstan check on review blocks (DRAFT D.18)', () => {
+  it('covers all fourteen fixtures/review-blocks cases', () => {
+    expect(REVIEW_NAMES).toHaveLength(14);
+  });
+
+  for (const name of REVIEW_NAMES) {
+    it(`${name}: same verdict, claim rows, digests and reviewChain as dunstan check`, async () => {
+      const scenario = reviewScenarioOf(name);
+      const reportText = reviewReportOf(name);
+      const response = await handle(
+        checkRequest(key, {
+          repository: FIXTURE_REPOSITORY,
+          pullRequest: 7,
+          report: reportText,
+        }),
+        emulated.env,
+        {
+          checker: CHECKER,
+          network: reviewNetwork(scenario),
+          now: () => new Date('2026-12-19T09:00:00Z'),
+        },
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        verdict: string;
+        record: string;
+        signature: string;
+      };
+      const hosted = JSON.parse(body.record) as DunstanRecord;
+
+      const caseDir = mkdtempSync(join(dir, `review-${name}-`));
+      const reportPath = join(caseDir, 'report.md');
+      writeFileSync(reportPath, reportText);
+      const local = await cliWithLogs(
+        ['--repo', FIXTURE_REPOSITORY, '--pr', '7', '--report-file', reportPath],
+        join(caseDir, recordFileName(FIXTURE_REPOSITORY, 7)),
+        { fetch: fakeGitHub(scenario).fetch, env: { GITHUB_TOKEN: 'ghs_test' } },
+      );
+
+      expect(body.verdict).toBe(local.predicate.verdict);
+      expect(hosted.predicateType).toBe(local.predicateType);
+      expect(hosted.predicate.claims).toEqual(local.predicate.claims);
+      expect(hosted.predicate.digests).toEqual(local.predicate.digests);
+      expect(hosted.predicate.reviewChain).toEqual(local.predicate.reviewChain);
+      expect(comparable(hosted, { readAt: false })).toBe(comparable(local, { readAt: false }));
+      expect(verifyRecord(hosted).problems).toEqual([]);
+      expect((await verifySsh(utf8.encode(body.record), body.signature, 'dunstan-record')).ok).toBe(
+        true,
+      );
+    });
+  }
+
+  it('never reads review blocks when the request sends block as an object', async () => {
+    const scenario = reviewScenarioOf('03-one-review-commit');
+    // Even if the PR description holds a review block, a `block` object request never reads it or
+    // makes any review-block GitHub read.
+    scenario.pr = { ...scenario.pr, body: reviewReportOf('03-one-review-commit') };
+    const seenUrls: string[] = [];
+    const inner = reviewNetwork(scenario);
+    const spy = (async (input: string | URL | Request, init?: RequestInit) => {
+      seenUrls.push(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      return inner(input, init);
+    }) as typeof fetch;
+    const response = await handle(
+      checkRequest(key, {
+        repository: FIXTURE_REPOSITORY,
+        pullRequest: 7,
+        block: {
+          dunstan: '0.1',
+          headCommit: 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1',
+          filesChanged: ['src/a.ts'],
+        },
+      }),
+      emulated.env,
+      {
+        checker: CHECKER,
+        network: spy,
+        now: () => new Date('2026-12-19T09:00:00Z'),
+      },
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { verdict: string; record: string };
+    const hosted = JSON.parse(body.record) as DunstanRecord;
+    expect(hosted.predicateType).toBe('https://barglabs.ai/dunstan/record/v0.1');
+    expect(hosted.predicate.reviewChain).toBeUndefined();
+    expect(hosted.predicate.verdict).toBe('fail');
+    expect(seenUrls.some((u) => u.includes('/commits/') || u.includes('/compare/'))).toBe(false);
+  });
+
+  it('matches dunstan check --session-log when review blocks and session logs are posted together', async () => {
+    const scenario = reviewScenarioOf('03-one-review-commit');
+    const reportText = reviewReportOf('03-one-review-commit');
+    const logBytes = new TextEncoder().encode(
+      TEMPLATE.replaceAll('FIRST_FILE', 'src/a.ts').replaceAll(
+        'HEAD_SHA',
+        'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1',
+      ),
+    );
+    const response = await handle(
+      checkRequest(key, {
+        repository: FIXTURE_REPOSITORY,
+        pullRequest: 7,
+        report: reportText,
+        sessionLogs: [postedLog(logBytes, LOG_URI)],
+        sessionLogRoot: SESSION_LOG_ROOT,
+      }),
+      emulated.env,
+      {
+        checker: CHECKER,
+        network: reviewNetwork(scenario),
+        now: () => new Date('2026-12-19T09:00:00Z'),
+      },
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Checked;
+    const hosted = JSON.parse(body.record) as DunstanRecord;
+
+    const caseDir = mkdtempSync(join(dir, 'review-and-logs-'));
+    const reportPath = join(caseDir, 'report.md');
+    writeFileSync(reportPath, reportText);
+    const logPath = join(caseDir, LOG_NAME);
+    writeFileSync(logPath, logBytes);
+    const local = await cliWithLogs(
+      [
+        '--repo',
+        FIXTURE_REPOSITORY,
+        '--pr',
+        '7',
+        '--report-file',
+        reportPath,
+        '--session-log',
+        logPath,
+        '--session-log-root',
+        SESSION_LOG_ROOT,
+      ],
+      join(caseDir, recordFileName(FIXTURE_REPOSITORY, 7)),
+      { fetch: fakeGitHub(scenario).fetch, env: { GITHUB_TOKEN: 'ghs_test' } },
+    );
+
+    expect(body.verdict).toBe('pass');
+    expect(hosted.predicate.reviewChain?.held).toBe(true);
+    expect(hosted.predicate.evidence.sessionLogs).toHaveLength(1);
+    expect(comparable(hosted, { readAt: false })).toBe(comparable(local, { readAt: false }));
+    expect(validateDraftRecord(hosted)).toEqual([]);
+    expect(verifyRecord(hosted).problems).toEqual([]);
   });
 });

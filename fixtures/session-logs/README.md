@@ -28,3 +28,10 @@ Every file here is written by hand for the tests of `src/sessionlog/` and `dunst
   the pull request's head as the commit it produced.
 - `claude-code-transcript.jsonl`: a hand-made transcript for the converter in
   `src/sessionlog/claude-code.ts`.
+- `fake-secrets.json`, `fake-secrets-events.json` and `claude-code-fake-secrets.jsonl`: the logs
+  `src/cli/session-log-secrets.test.ts` and `hosted/test/session-log-secrets.test.ts` use to prove
+  that no secret in a log reaches a record, a response or a log line (#222). Each holds the three
+  fake secrets of `src/__tests__/fake-secrets.ts`: one in a reasoning block (`redacted_thinking`,
+  `encrypted_content`, and in the transcript a `thinking` block), one in a shell command a rule
+  reads, one in tool output. `fake-secrets-events.json` has `events` where a log has `timeline`, so
+  the extractor refuses it. None of the strings is a real secret or fits a provider's token format.

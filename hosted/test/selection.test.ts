@@ -3,8 +3,10 @@
 // handback block in the body, D the customer's label; and the customer's "do not check" label, which
 // overrides all four. Commit messages are not read yet, so that source is never reported as read.
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  agentAccountsFor,
   type PullRequestFacts,
   parseAgentAccounts,
   pullRequestFacts,
@@ -125,5 +127,66 @@ describe('pullRequestFacts', () => {
     const pull = JSON.parse(recorded('pull'));
     expect(pullRequestFacts({ ...pull, labels: 'bug' })).toBeNull();
     expect(pullRequestFacts({ ...pull, merged_at: 7 })).toBeNull();
+  });
+});
+
+// The published agent-account list (docs/hosted.md, "Plans"): hosted/agent-accounts.json, which the
+// Worker imports at build time and reads when AGENT_ACCOUNTS is unset. A plain JSON list, so another
+// service's variable can be set from the same bytes.
+const PUBLISHED_TEXT = readFileSync(new URL('../agent-accounts.json', import.meta.url), 'utf8');
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
+
+describe('hosted/agent-accounts.json', () => {
+  it('is a non-empty JSON list of distinct GitHub logins, case ignored', () => {
+    const list: unknown = JSON.parse(PUBLISHED_TEXT);
+    expect(Array.isArray(list)).toBe(true);
+    const logins = list as unknown[];
+    expect(logins.length).toBeGreaterThan(0);
+    for (const login of logins) {
+      expect(typeof login).toBe('string');
+      expect(login).toMatch(LOGIN);
+      expect(parseAgentAccounts(JSON.stringify([login]))).not.toBeNull();
+    }
+    const lower = logins.map((l) => (l as string).toLowerCase());
+    expect(new Set(lower).size).toBe(lower.length);
+    expect(parseAgentAccounts(PUBLISHED_TEXT)?.size).toBe(logins.length);
+  });
+
+  it('holds the ruled list, and not the ordinary user account copilot-swe-agent', () => {
+    expect(JSON.parse(PUBLISHED_TEXT)).toEqual([
+      'Copilot',
+      'copilot-swe-agent[bot]',
+      'devin-ai-integration[bot]',
+      'google-labs-jules[bot]',
+      'cursor[bot]',
+      'chatgpt-codex-connector[bot]',
+      'claude[bot]',
+      'factory-droid[bot]',
+      'amazon-q-developer[bot]',
+      'codegen-sh[bot]',
+    ]);
+    expect(agentAccountsFor(undefined)?.has('copilot-swe-agent')).toBe(false);
+  });
+});
+
+describe('agentAccountsFor', () => {
+  it('reads the published list when AGENT_ACCOUNTS is unset or empty', () => {
+    const published = parseAgentAccounts(PUBLISHED_TEXT);
+    expect(agentAccountsFor(undefined)).toEqual(published);
+    expect(agentAccountsFor('')).toEqual(published);
+    const s = selectPullRequest(facts({ author: 'Copilot' }), agentAccountsFor(undefined));
+    expect(s.signals).toEqual(['agent_account']);
+  });
+
+  it('reads only AGENT_ACCOUNTS when it is set to a valid list', () => {
+    const accounts = agentAccountsFor('["someone-else[bot]"]');
+    expect([...(accounts ?? [])]).toEqual(['someone-else[bot]']);
+    expect(selectPullRequest(facts({ author: 'Copilot' }), accounts).signals).toEqual([]);
+  });
+
+  it('leaves A unread when AGENT_ACCOUNTS is set but invalid, never falling back to the file', () => {
+    for (const raw of ['not json', '[]', '{"a":1}', '["has space"]', ' ']) {
+      expect(agentAccountsFor(raw)).toBeNull();
+    }
   });
 });

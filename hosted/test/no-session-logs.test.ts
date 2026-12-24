@@ -2,13 +2,17 @@
 // `sessionLogs`, the record bytes, the stored object, the response and the ledger rows are those the
 // hosted check wrote before session logs were accepted. golden/no-session-logs.json holds, for each
 // request, the SHA-256 of all four, written by this test (DUNSTAN_WRITE_HOSTED_GOLDEN=1) at
-// origin/main 625b7fd, before any hosted code changed, and rewritten for checker 0.1.29 (#213) and
-// 0.1.30 after verifying the prior version matched every golden digest: the version is the only change.
+// origin/main 625b7fd, before any hosted code changed, and rewritten for checkers 0.1.29 (#213),
+// 0.1.30 and 0.1.31, each after verifying the prior version matched every golden digest: the version is the only change.
 // Since #215 the answer's expiresAt runs from the stored object's
 // `uploaded`, which the R2 emulator stamps by the wall clock: each trace pins it to that object and
 // writes it as EXPIRES_AT. The digests were rewritten once for that, after main's code (625b7fd's
 // successor 96447ed) and #215's code gave the same 62 digests with it written so, so the expiry's
-// value is the only change. The signing key is made afresh for each run,
+// value is the only change. Since #207 selection signal A is read by default from
+// hosted/agent-accounts.json, so a skipped answer's signalsRead lists agent_account: the
+// scenario/free digest was rewritten once for that, after a trace of main and #207's code showed its
+// response's signalsRead was the only difference (status, stored objects, ledger and leases the
+// same), and every other digest unchanged. The signing key is made afresh for each run,
 // so its fingerprint, the record id that follows from it and the signature are written in a fixed
 // form before hashing; the clock is fixed.
 
@@ -36,7 +40,7 @@ import {
 } from './support.js';
 
 const GOLDEN = new URL('golden/no-session-logs.json', import.meta.url);
-const CHECKER = { name: 'dunstan', version: '0.1.30', digest: { sha256: 'd'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.31', digest: { sha256: 'd'.repeat(64) } };
 const NOW = new Date('2026-10-04T12:00:00Z');
 const cases = [...loadCases('controls'), ...loadCases('planted')];
 

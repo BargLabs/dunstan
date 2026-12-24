@@ -177,14 +177,15 @@ const FIGURES_LINE =
 // member `sessionLogVerdict` with its digest and an observed claim's one `fail` (D.17.9,
 // 2026-12-19), then the predicate member `reviewChain` with its digest, `$defs/reviewBlock` and the
 // evidence member `reviewCommits` (D.18, 2026-12-19), then the evidence member `agentFiles` (D.18,
-// the agent's own changed files, 2026-12-19). And the 0.1 record schema gained each test-record run's optional `skipped` (spec
+// the agent's own changed files, 2026-12-19), then the predicate member `ciFailures` with its
+// digest (D.19, 2026-12-23). And the 0.1 record schema gained each test-record run's optional `skipped` (spec
 // 0.1.14); no other schema changed.
 const SCHEMA_SHA256: Record<string, string> = {
   'handback-block-0.1.schema.json':
     'f61ddacb345dc9d0529fec2d0e4d2742b9bc6c7f3b7887795f097a9671eab8ff',
   'record-0.1.schema.json': 'be4cee1c1fd827a519fc97aa555bb95665d8a7994f52789a67b5939f66aba1d6',
   'record-0.2-draft.schema.json':
-    'c7338160e5c1a65454fbe8a84aee36c52013c201f06f94347f3285d727366c30',
+    'e84f6b274f7ed0b8038b490208bf8b953e81d39efb2de5858b65dc62d64b6c60',
   'record-gitlab-0.1.schema.json':
     '4e2214e5bb096d968bce886df4d47905a760d3dac5fb83c44c402da886469f95',
   'survey-0.1.schema.json': 'ecf312cf268c6928156bd9986fb95ee1f47c3236394f0e97e144be503298fa3c',

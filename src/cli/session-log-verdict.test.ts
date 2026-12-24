@@ -119,8 +119,9 @@ describe('no block, logs an adapter read: the verdict comes from the logs', () =
     const r = await check(NO_BLOCK, logArgs('no-block-head.json'));
     const observed = r.record.predicate.observedClaims ?? [];
     expect(observed.map((c) => [c.kind, c.value, c.verdict, c.reason])).toEqual([
-      ['file_written', 'src/a.ts', 'unverifiable', 'evidence_field_unpopulated:files'],
-      ['file_written', 'docs/scratch.md', 'unverifiable', 'evidence_field_unpopulated:files'],
+      // D.17.10: the file list is read with no block, so each write is settled against it.
+      ['file_written', 'src/a.ts', 'pass', undefined],
+      ['file_written', 'docs/scratch.md', 'unverifiable', 'path_not_in_pull_request'],
       ['command_run', 'unclassified', 'unverifiable', 'command_unclassified'],
       ['commit_produced', HEAD, 'pass', undefined],
     ]);

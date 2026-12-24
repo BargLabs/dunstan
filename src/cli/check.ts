@@ -74,6 +74,7 @@ export async function check(args: string[], io: CliIo): Promise<number> {
       'test-paths': { type: 'string', multiple: true },
       'draft-scans': { type: 'boolean' },
       trailers: { type: 'boolean' },
+      'ci-failures': { type: 'boolean' },
       'session-log': { type: 'string', multiple: true },
       'session-log-root': { type: 'string' },
       'gitlab-project': { type: 'string' },
@@ -155,6 +156,7 @@ export async function check(args: string[], io: CliIo): Promise<number> {
       : { testPaths: testPathsOption(values['test-paths']) }),
     ...(values['draft-scans'] === true ? { draftBlocks: true } : {}),
     ...(values.trailers === true ? { trailers: true } : {}),
+    ...(values['ci-failures'] === true ? { ciFailures: true } : {}),
     ...(sessionLogs === undefined
       ? {}
       : { sessionLogs: { entries: sessionLogs.entries, rerunArgs: sessionLogs.rerunArgs } }),
@@ -193,6 +195,7 @@ interface CheckValues {
   'test-paths'?: string[] | undefined;
   'draft-scans'?: boolean | undefined;
   trailers?: boolean | undefined;
+  'ci-failures'?: boolean | undefined;
   'session-log'?: string[] | undefined;
   'session-log-root'?: string | undefined;
   'gitlab-project'?: string | undefined;
@@ -217,6 +220,7 @@ async function checkGitLab(values: CheckValues, io: CliIo): Promise<number> {
     ['--test-paths', values['test-paths'] !== undefined],
     ['--draft-scans', values['draft-scans'] === true],
     ['--trailers', values.trailers === true],
+    ['--ci-failures', values['ci-failures'] === true],
     ['--session-log', values['session-log'] !== undefined],
     ['--session-log-root', values['session-log-root'] !== undefined],
   ];

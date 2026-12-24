@@ -28,6 +28,52 @@ export function sessionLogArgs(files: readonly string[], rootGiven: boolean): st
   return rootGiven ? [...args, '--session-log-root', '<root>'] : args;
 }
 
+// A transcript given to --session-log: refused with the line to run, and printed without the usage
+// text, so the line is what the user sees. Exit 3, as a usage error.
+export class TranscriptGiven extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TranscriptGiven';
+  }
+}
+
+// A file of more than one line, each a JSON object: a transcript (JSON Lines), not a session log.
+// `check` does not convert one: that reads the local git repository, and `check` needs no checkout.
+export function isJsonLines(bytes: Uint8Array): boolean {
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return false;
+  }
+  const lines = text.split('\n').filter((l) => l.trim() !== '');
+  if (lines.length < 2) return false;
+  return lines.every((line) => {
+    try {
+      const v: unknown = JSON.parse(line);
+      return v !== null && typeof v === 'object' && !Array.isArray(v);
+    } catch {
+      return false;
+    }
+  });
+}
+
+// The out file the refusal suggests: the transcript's name with `.session-log.json` for `.jsonl`.
+export function suggestedLogFile(file: string): string {
+  const name = basename(file);
+  return `${name.endsWith('.jsonl') ? name.slice(0, -'.jsonl'.length) : name}.session-log.json`;
+}
+
+export function transcriptRefusal(file: string): string {
+  const out = suggestedLogFile(file);
+  return [
+    `--session-log ${file}: is a transcript (JSON Lines), not a session log; check does not convert one.`,
+    'Convert it in a checkout of the repository the session worked in, then give the log it writes:',
+    `  dunstan session-log --from ${shellWord(file)} --out ${shellWord(out)}`,
+    `  dunstan check ... --session-log ${shellWord(out)}`,
+  ].join('\n');
+}
+
 export function sessionLogsOption(
   files: readonly string[] | undefined,
   root: string | undefined,
@@ -50,7 +96,10 @@ export function sessionLogsOption(
     try {
       return readSessionLog(bytes, root === undefined ? {} : { root });
     } catch (e) {
-      if (e instanceof SessionLogError) throw new UsageError(`--session-log ${file}: ${e.message}`);
+      if (e instanceof SessionLogError) {
+        if (isJsonLines(bytes)) throw new TranscriptGiven(transcriptRefusal(file));
+        throw new UsageError(`--session-log ${file}: ${e.message}`);
+      }
       throw e;
     }
   });

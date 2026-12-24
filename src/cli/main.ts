@@ -15,6 +15,8 @@ import { junitMerge } from './junit-merge.js';
 import { mcp } from './mcp.js';
 import { type CliIo, EXIT, UsageError } from './output.js';
 import { rerun } from './rerun.js';
+import { sessionLog } from './session-log.js';
+import { TranscriptGiven } from './session-logs.js';
 import { suggest } from './suggest.js';
 import { survey } from './survey.js';
 import { template } from './template.js';
@@ -27,7 +29,7 @@ usage:
                 (--report-file <path|-> | --report-pr-body | --report-comment-author <login>)
                 [--out <record.json>] [--sign-key <path> --signer <principal>]
                 [--exclude-check-run <id>]... [--advisory] [--base-tests]
-                [--test-paths <pattern>]... [--draft-scans] [--trailers]
+                [--test-paths <pattern>]... [--draft-scans] [--trailers] [--ci-failures]
                 [--session-log <file>]... [--session-log-root <abs path>]
   dunstan check --gitlab-project <namespace/project> --mr <iid> [--gitlab-host <host>]
                 (--report-file <path|-> | --report-mr-description)
@@ -46,6 +48,8 @@ usage:
                   | --tests-junit <file> --tests-command <cmd> --tests-workflow <path>
                     --tests-job <name> --tests-artifact <name> --tests-artifact-path <path>]
   dunstan suggest [--report-file <path|->]
+  dunstan session-log --from <transcript.jsonl> [--repo-root <dir>] [--base <ref>]
+                      --out <log.json>
   dunstan survey --repo <owner/name> --out <survey.json> [--summary <survey.md>]
                  [--last <n>] [--since <YYYY-MM-DD>] [--author <login>]...
                  [--report-comment-author <login>] [--advisory]
@@ -69,12 +73,17 @@ check     reads the pull request, the named report and the evidence its block ne
           --trailers also reads the pull request's commit message bodies and keeps their
           Agent-Logs-Url, Co-Authored-By and Assisted-by trailers, printed after the verdict as
           context (DRAFT 0.2.0, spec D.16). A link is never fetched; no trailer is evidence.
+          --ci-failures also reads the check runs at the head when the block declares no checks,
+          and prints after the verdict a CI failure (a failed check run, or failed tests in a
+          declared junit record) the handback block does not declare (DRAFT 0.2.0, spec D.19).
+          Never part of the verdict; the report's prose is not read.
           --session-log also reads a coding agent's session log (its timeline of tool events),
           once per file, and records what its tools wrote, ran and committed as observed claims,
           each checked against the record, with one line per session printed after the verdict
           as context (DRAFT 0.2.0, spec D.17). They never change the verdict. Paths in a log are
           on the agent's machine: --session-log-root names the repository's root there; without
           it no path is mapped. No prompt, response, command line, absolute path or hash is kept.
+          A Claude Code transcript is not a session log: convert it with dunstan session-log.
           A found block is compared with the logs, and where they differ is printed after the
           session lines as context (spec D.17.8): never a claim row or a verdict.
           GitLab (profile 0.1): --gitlab-project and --mr check a merge request on
@@ -99,6 +108,14 @@ template  local git: prints a dunstan-handback block for HEAD, its files against
           file unless --tests-workflow. GITLAB_TOKEN is read from the environment.
 suggest   offline: lists sentences in the report's prose (a file, or stdin) that look like claims
           its block does not declare, to declare or reword. Never a verdict (docs/agents.md).
+session-log
+          local git: trims a Claude Code transcript (JSONL) to the session log check
+          --session-log reads (DRAFT 0.2.0, spec D.17.10). Keeps no prompt, answer, thinking,
+          file content, tool output or command text: a command is kept as its class, a path
+          inside --repo-root (default: this repository's root) as a relative path, and a path
+          outside it is dropped. Names each commit of merge-base(--base, HEAD)..HEAD (default
+          base: the remote's default branch) whose committer time falls inside one of the
+          session's shell calls. One transcript per run. Reads no network.
 survey    read-only (docs/survey.md): checks the --last (default 30, at most 200) most
           recently created closed pull requests as check does, the report in each body or the
           named author's latest comment; writes the survey record and a Markdown summary of the
@@ -139,6 +156,8 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
         return await template(args, io);
       case 'suggest':
         return await suggest(args, io);
+      case 'session-log':
+        return await sessionLog(args, io);
       case 'survey':
         return await survey(args, io);
       case 'junit-merge':
@@ -165,7 +184,8 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
       e instanceof PullRequestUnreadable ||
       e instanceof PullRequestMoved ||
       e instanceof ReportUnavailable ||
-      e instanceof TemplateError
+      e instanceof TemplateError ||
+      e instanceof TranscriptGiven
     ) {
       io.err(`dunstan: ${(e as Error).message}\n`);
     } else {

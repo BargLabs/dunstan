@@ -8,6 +8,11 @@
 // propose nothing and are counted by event name only. The entry never holds a command string (a
 // command line can carry a token), an absolute path (an unmapped path is counted, not recorded) or
 // a hash value (section 2: a content hash names nothing a checker may compare).
+//
+// A log `dunstan session-log` wrote (D.17.10, top-level `dunstanSessionLog: "0.1"`) holds no
+// command text and no absolute path: its paths are already relative to the repository's root, and
+// each command is its class and pattern, read back as they are (trimmedCommand). The rules are the
+// same; a log without the member is read exactly as before.
 
 import type {
   CommandClass,
@@ -64,6 +69,21 @@ export function mapPath(path: string, root: string | undefined): string | null {
   return rest;
 }
 
+// The form `dunstan session-log` writes (DRAFT 0.2.0, spec D.17.10): a log whose top-level
+// `dunstanSessionLog` is this value names each path relative to the repository's root, and each
+// command by the class and pattern the rules gave it, never by its text. A log without the member is
+// read exactly as before.
+export const TRIMMED_FORM = '0.1';
+
+// A path in a trimmed log: already relative to the repository's root, so it is mapped as it is
+// when it holds no empty, `.` or `..` segment and no NUL, and does not start with `/`. Any other
+// path is unmapped.
+export function mapRelativePath(path: string): string | null {
+  if (path === '' || path.startsWith('/') || path.includes('\u0000')) return null;
+  if (path.split('/').some((s) => s === '' || s === '.' || s === '..')) return null;
+  return path;
+}
+
 const COMPILED = RULES.commandClasses.map((c) => ({
   class: c.class,
   patterns: c.patterns.map((p) => ({ id: p.id, re: new RegExp(p.pattern) })),
@@ -75,6 +95,21 @@ export function classify(command: string): { class: CommandClass; pattern?: stri
   for (const c of COMPILED) {
     const hit = c.patterns.find((p) => p.re.test(command));
     if (hit !== undefined) return { class: c.class, pattern: hit.id };
+  }
+  return { class: 'unclassified' };
+}
+
+// A trimmed log's command, as `dunstan session-log` wrote it: `commandClass` and, for a class the
+// rules give, `commandPattern`, the id of the pattern that matched. Read back to the same class and
+// pattern only when the pattern is one of that class's in these rules; anything else is
+// unclassified, never a class it does not name. Undefined when the event names no class.
+export function trimmedCommand(input: Obj): { class: CommandClass; pattern?: string } | undefined {
+  const cls = input.commandClass;
+  if (typeof cls !== 'string') return undefined;
+  const pattern = input.commandPattern;
+  const known = RULES.commandClasses.find((c) => c.class === cls);
+  if (known !== undefined && typeof pattern === 'string') {
+    if (known.patterns.some((p) => p.id === pattern)) return { class: known.class, pattern };
   }
   return { class: 'unclassified' };
 }
@@ -138,6 +173,9 @@ export function readSessionLog(bytes: Uint8Array, options: { root?: string }): S
       ? RULES.adapters[harness]
       : undefined;
   const timeline = (log.timeline as unknown[]).filter(isObject);
+  const trimmed = log.dunstanSessionLog === TRIMMED_FORM;
+  const toRepoPath = (path: string) =>
+    trimmed ? mapRelativePath(path) : mapPath(path, options.root);
 
   const eventCounts = new Map<string, number>();
   const events: SessionLogEvent[] = [];
@@ -176,7 +214,7 @@ export function readSessionLog(bytes: Uint8Array, options: { root?: string }): S
       for (const { path, hashGiven } of writtenPaths(e, adapter.pathFields)) {
         if (seen.has(path)) continue;
         seen.add(path);
-        const repoPath = mapPath(path, options.root);
+        const repoPath = toRepoPath(path);
         if (repoPath === null) unmappedPaths++;
         paths.push({ repoPath, hashGiven });
       }
@@ -185,9 +223,15 @@ export function readSessionLog(bytes: Uint8Array, options: { root?: string }): S
       events.push({ ...base, paths, completed });
     } else if (tool !== null && adapter.shellTools.includes(tool)) {
       if (e.event !== PRE) continue;
-      const command = isObject(e.tool_input) ? e.tool_input.command : undefined;
-      if (typeof command !== 'string') continue;
-      const classified = classify(command);
+      const input = isObject(e.tool_input) ? e.tool_input : {};
+      const command = input.command;
+      const classified =
+        typeof command === 'string'
+          ? classify(command)
+          : trimmed
+            ? trimmedCommand(input)
+            : undefined;
+      if (classified === undefined) continue;
       if (classified.class === 'unclassified') unclassifiedCommands++;
       events.push({ ...base, ...classified, completed: hasPost(e) });
     }
