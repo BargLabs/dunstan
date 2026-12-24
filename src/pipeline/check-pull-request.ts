@@ -148,6 +148,10 @@ export interface CheckPullRequestInput {
   // Also read the pull request's commit message bodies and record the trailers D.16 keeps (DRAFT
   // 0.2.0). Off by default; `dunstan check --trailers` only. Context: never a claim or a verdict.
   trailers?: boolean;
+  // Read the check runs at the head whatever the block declares, and record the CI failures the
+  // block does not declare (DRAFT 0.2.0, D.19). Off by default; `dunstan check --ci-failures` only.
+  // A finding beside the verdict: never a claim row, and never part of the verdict.
+  ciFailures?: boolean;
   // Session logs the consumer gave, already read by the extractor (DRAFT 0.2.0, D.17), in the order
   // given, and the arguments the record's online re-run command names for them. Recorded as
   // evidence; their observed claims never change the verdict or the claims. `dunstan check
@@ -213,10 +217,12 @@ async function checkAt(input: CheckPullRequestInput, pr: PullRequestRead): Promi
     excludedCheckRunIds: [...(input.excludedCheckRunIds ?? []), ...ownRuns],
     ...(input.baseTests === true ? { baseTests: true } : {}),
     ...(input.trailers === true ? { trailers: true } : {}),
+    ...(input.ciFailures === true ? { ciFailures: true } : {}),
     ...(input.sessionLogs !== undefined &&
     sessionLogNeedsCommits(input.sessionLogs.entries, pr.evidence.headSha)
       ? { pullRequestCommits: true }
       : {}),
+    ...(input.sessionLogs === undefined ? {} : { sessionLogs: true }),
     ...(reviewFrom === undefined ? {} : { reviewFrom, reviewPaths }),
   });
   if (input.testPaths !== undefined && input.testPaths.length > 0 && found !== null) {
@@ -260,5 +266,6 @@ async function checkAt(input: CheckPullRequestInput, pr: PullRequestRead): Promi
         }),
     ...(input.forge === undefined ? {} : { forge: input.forge }),
     ...(reviewBlocks.length === 0 ? {} : { reviewBlocks }),
+    ...(input.ciFailures === true ? { ciFailures: true } : {}),
   });
 }

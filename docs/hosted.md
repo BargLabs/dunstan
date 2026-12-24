@@ -40,14 +40,20 @@ plan is changed: none of the selection or limits below apply to it.
 
 **Which pull requests get a record.** The service decides from what the pull request itself shows,
 whatever your workflow sends. A pull request is checked when at least one of these holds: (A) its
-author is on the service's agent-account list (when one is configured; until then A is not read);
-(B) its description has a line a coding tool writes, such as
+author is on the service's agent-account list; (B) its description has a line a coding tool writes, such as
 `Generated with [Claude Code]` or `Co-authored-by: Claude`; (C) its description has a
 `dunstan-handback` block; (D) it carries the label `darz:check` (also `darz-check`, `ai-generated`
 or `agent-pr`). HTML comments in the description are ignored, so a pull request template's prompts
 do not count. A label `do not check` (or `darz:do-not-check`) set before the merge overrides all
 four: no record is made and nothing is counted. A record made before the label was added still
 counts if the pull request merges. Commit messages are not read yet.
+
+**The agent-account list.** The list A reads is published:
+[`hosted/agent-accounts.json`](https://github.com/BargLabs/dunstan/blob/main/hosted/agent-accounts.json)
+on `main` in BargLabs/dunstan, a JSON list of GitHub logins, matched without regard to case. The
+service reads it by default, from the build it runs. The operator's variable `AGENT_ACCOUNTS`, when
+set, overrides it: the service then reads that list instead. An `AGENT_ACCOUNTS` that is set but not
+a JSON list of logins leaves A unread; the published list is not used in its place.
 
 **What counts.** One change is one merged pull request with at least one record that checked a
 claim, counted once in the UTC month of its merge, however many records it has. A record checked a
@@ -72,9 +78,12 @@ For the one pull request named in a request, and nothing else, the App reads:
 | The pull request: state, merged, merge time, head and merge commit ids, changed-file count | `GET /repos/{o}/{r}/pulls/{n}` |
 | The changed-file paths and statuses | `GET /repos/{o}/{r}/pulls/{n}/files` |
 | The issues the pull request closes | GraphQL `closingIssuesReferences` (one fixed query) |
-| For a `closes` target that exists and is not among those: whether it is an issue or a pull request, its state, and the closer (a pull request or a commit id) and time of each of its ClosedEvents; and the pull request's base branch, the repository's default branch and the pull request's commit ids (spec 0.1.4) | GraphQL `issueOrPullRequest { timelineItems(itemTypes: [CLOSED_EVENT]) }` and `pullRequest { baseRefName commits }` (two fixed queries) |
+| For a `closes` target that exists and is not among those: whether it is an issue or a pull request, its state, and the closer (a pull request or a commit id) and time of each of its ClosedEvents; and the pull request's base branch, the repository's default branch and the pull request's commit ids (spec 0.1.4; `baseRefName` and `commits` are also read for session logs in D.17 and valid `dunstan-review` blocks in D.18) | GraphQL `issueOrPullRequest { timelineItems(itemTypes: [CLOSED_EVENT]) }` and `pullRequest { baseRefName commits }` (two fixed queries) |
 | Whether a cited issue exists, and whether its repository is readable; for an issue transferred to another repository, the identity GitHub answers with (spec 0.1.3) | `GET /repos/{o}/{r}/issues/{n}`, `GET /repos/{o}/{r}`; the issue read's redirect only to `GET /repositories/{id}/issues/{n}` or `GET /repos/{o}/{r}/issues/{n}` |
 | Whether a cited commit exists, and is reachable from the head | `GET /repos/{o}/{r}/git/commits/{sha}`, `GET /repos/{o}/{r}/compare/{a}...{b}` |
+| For a pull request with a `dunstan-review` block (DRAFT D.18): each review commit's changed-file paths | `GET /repos/{o}/{r}/commits/{sha}?per_page=100&page={n}` |
+| For a pull request with a `dunstan-review` block (DRAFT D.18): the commits and their parents from the handback block's head to the pull request's head | `GET /repos/{o}/{r}/compare/{a}...{b}?per_page=100&page={n}` |
+| For a pull request with a `dunstan-review` block (DRAFT D.18): which review-listed paths the agent's own commits (base to handback head) changed | `GET /repos/{o}/{r}/compare/{base}...{head}?per_page=1&page=1` |
 | Check runs at the declared head | `GET /repos/{o}/{r}/commits/{sha}/check-runs` |
 | The workflow run of each check run's suite (spec 0.1.4, amended 2026-10-13): ids, paths, attempts, and (spec 0.1.5) workflow names | `GET /repos/{o}/{r}/actions/runs?head_sha={sha}` |
 | A named JUnit test-report artifact: element counts only | Actions workflow runs, jobs, artifacts, artifact download |
@@ -122,9 +131,10 @@ budgets. To stay under the Worker's, upload the report as an artifact of its own
 ### Contents: read
 
 The App holds **Contents: read**, which GitHub grants as read access to code. GitHub requires it for
-the two commit routes above, and for the type of the object at a path. Dunstan uses it only for
+the commit and compare routes above, and for the type of the object at a path. Dunstan uses it only for
 those: to check that a commit the report cites exists and is reachable from the pull request's head,
-and, for an advisory, whether a path is a file, a directory or nothing there.
+to verify `dunstan-review` commit chains and changed-file paths (DRAFT D.18), and, for an advisory,
+whether a path is a file, a directory or nothing there.
 
 Dunstan never requests file contents. The allowlist refuses, before the request is made, every blob,
 tree, `contents/`, readme, archive, tarball, zipball and raw-content route, any media type other than
@@ -136,14 +146,16 @@ each of those is refused, and that the allowlist is the only path from the hoste
 network; `hosted/test/privacy.test.ts` proves that nothing of the path query's answer but the type
 reaches a record.
 
-Two answers GitHub gives on the admitted routes carry more than Dunstan reads, and you should know
-it: the compare answer includes the commits' messages, their author and committer names and emails,
+Three answers GitHub gives on the admitted routes carry more than Dunstan reads, and you should know
+it: the compare answers include the commits' messages, their author and committer names and emails,
 and the diff of each changed file; the git commit answer includes its message and author and
-committer names and emails. The Worker reads `behind_by` from the first and existence from the
-second. It keeps none of the rest: the record holds the SHA-256 of each response body as received,
-never the body. `hosted/test/privacy.test.ts` proves no name, email, patch or message reaches a
-record, a stored object or a response. Running the check yourself (`dunstan check`, the Action)
-avoids the App altogether.
+committer names and emails; and the REST commit answer (`commits/{sha}?per_page=100&page={n}`)
+includes its message, author and committer names and emails, and each file's patch. The Worker reads
+`behind_by`, commit SHAs and parents, and changed-file paths from compare, existence from the git
+commit, and changed-file paths from the REST commit. It keeps none of the rest: the record holds the
+SHA-256 of each response body as received, never the body. `hosted/test/privacy.test.ts` proves no
+name, email, patch or message reaches a record, a stored object or a response. Running the check
+yourself (`dunstan check`, the Action) avoids the App altogether.
 
 The App asks for no write permission of any kind, subscribes to no events, and requests every
 installation token for the named repository only, with the same read permissions.
@@ -163,7 +175,8 @@ A record carries the block (your claims), the repository and pull request number
 paths, check and workflow names, deployment environment names, commit ids, and the SHA-256 of each
 GitHub answer. It carries no file contents and no report text: the report's SHA-256 only. Commit
 author names and emails never enter it. A GitHub login can appear only where the block itself names
-one.
+one. For a report carrying `dunstan-review` blocks (DRAFT D.18), the stored DRAFT 0.2.0 record also
+carries the review-block chain and commit/file metadata described under [Review blocks](#review-blocks-draft-020-spec-d18).
 
 A raw session log is never stored, logged or returned: not its bytes, not their base64 form, not
 the `sessionLogRoot` value and not the `uri` (of which only the file name in its last path segment
@@ -176,7 +189,11 @@ class and the rule that matched, never the command), each written path relative 
 root (a path outside the root as `null`, never its value), the commits it names, and its counts.
 It keeps no prompt, no response, no command string and no file contents
 (`hosted/test/privacy.test.ts`, "keeps none of it from a check that succeeds, and keeps the
-extracted fields").
+extracted fields"). A log can carry secrets that the person sharing it cannot see, even inside
+encrypted reasoning blocks; the hosted tier reads its tool events only, by fixed rules with no
+model, and keeps none of its raw bytes, so a secret in its reasoning, its commands or its tool
+output reaches no record, answer, stored object or log line (`hosted/test/session-log-secrets.test.ts`,
+"keeps none of them in the record, the answer, a stored object, a D1 row or a log line").
 
 - **Retention 0** returns the record and stores nothing.
 - **Expiry.** A record past its installation's retention is never served, the daily sweep deletes
@@ -243,6 +260,31 @@ retention, the same `GET /v0.1/records/:id` answers for that `id` (`hosted/test/
 "answers the stored record's expiresAt, from R2's uploaded and not a second clock reading"). `id`
 and `expiresAt` are `null` when your retention is 0.
 
+#### Review blocks (DRAFT 0.2.0, spec D.18)
+
+When a `report` carries a found `dunstan-handback` block followed by one or more `dunstan-review`
+blocks ([spec D.18](../spec/claim-format.md#d18-review-blocks-commits-declared-after-the-handbacks-head)),
+`POST /v0.1/check` reads and verifies the review chain exactly as `dunstan check` does
+(`hosted/test/parity.test.ts`, "hosted parity with dunstan check on review blocks (DRAFT D.18)").
+A request sent as `block` (a JSON object) never reads review blocks (`hosted/test/parity.test.ts`,
+"never reads review blocks when the request sends block as an object"), and a request whose report
+carries no `dunstan-review` block is answered, stored and counted byte for byte as before
+(`hosted/test/no-session-logs.test.ts`).
+
+When review blocks are present, the stored DRAFT 0.2.0 record carries `predicate.reviewChain` (each
+review block's `fromCommit`, `headCommit`, `commits` with `sha` and `pushedBy` role, `filesChanged`,
+optional `tests`, block SHA-256 or validation error codes, chain outcome and mismatch) and
+`predicate.digests.reviewChain`. When every review block is valid, the record also carries
+`predicate.evidence.reviewCommits` (the pull request's commit SHAs `pullRequestCommits`, plus the
+comparison commits' SHAs, parent SHAs and changed-file paths per review commit) and
+`predicate.evidence.agentFiles` (`base`, `head`, `complete` and `listedByReview`, the subset of
+review-listed paths the agent's own commits touched); an invalid review block records its errors
+under `reviewChain` and makes no review-commit or compare reads (`hosted/test/worker.test.ts`,
+"validates and checks dunstan-review blocks on the Workers runtime without runtime compilation"). No
+author or committer names, emails or logins, no commit messages, no patches and no report prose
+enter the record, stored object, D1 rows, logs or response (`hosted/test/privacy.test.ts`, "what
+the hosted tier keeps of review-block reads").
+
 #### Session logs (DRAFT 0.2.0, spec D.17)
 
 A request may also carry a coding agent's session logs, posted inline, and gets the record
@@ -263,6 +305,12 @@ A request may also carry a coding agent's session logs, posted inline, and gets 
   "sessionLogRoot": "/home/dev/example-repo"
 }
 ```
+
+A session log can carry secrets that the person sharing it cannot see, including inside encrypted
+reasoning blocks ([arXiv:2608.09867](https://arxiv.org/abs/2608.09867)), so keep your logs, at the
+place your `uri` names and beside your records, only where your CI artifacts or your own storage is
+not public, and before you publish one, remove its `thinking`, `redacted_thinking` and
+`encrypted_content` blocks and run a secret scan over it.
 
 - `sessionLogs` holds 1 to 8 entries, each exactly `{uri, sha256, bytes}`. `uri` is your name for
   where the log is kept, 1 to 2000 characters; it is never fetched. `sha256` is 64 lowercase hex.
@@ -310,6 +358,29 @@ A request may also carry a coding agent's session logs, posted inline, and gets 
   "hosted parity with dunstan check --session-log", holds both cases. A request without session
   logs is answered, stored and counted byte for byte as before, apart from `expiresAt`, which is
   the stored record's (above) (`hosted/test/no-session-logs.test.ts`).
+- With session logs and no block, the pull request's file list is read, once, by the same reader
+  and the same allowlisted route as with a block (spec D.17.10), so each write a log records is
+  settled against it. Nothing else a block needs is read, and the allowlist is unchanged
+  (`hosted/test/parity.test.ts`, "no block and a file list, through the recorded GitHub").
+
+##### Sending a Claude Code session
+
+A Claude Code transcript is not a session log. Convert it first, on the machine the agent ran on,
+in the repository's checkout:
+
+```sh
+dunstan session-log --from ~/.claude/projects/<project>/<session>.jsonl --out session.json
+```
+
+Then post `session.json` as one `sessionLogs` entry, its bytes in base64 and their SHA-256, with no
+`sessionLogRoot`: its paths are already relative to the repository's root. What it holds: the
+session id, the harness and model names, each tool's name and event ids and timestamps, each
+written path inside the repository, each command's class (`test`, `build`, `lint` or
+unclassified) and pattern id, and the commits git confirms the session made (spec D.17.10). It
+holds no prompt, answer, thinking, file content, tool output, command text or path outside the
+repository. A `pass` from logs shows that the head commit came from the logged session and that no
+commit the log names is missing from the pull request; it does not check test counts or the
+report's prose.
 
 For a pull request the service does not check (see [Plans](#plans)), the answer is also `200`, with
 no verdict and no record, and nothing is counted:
@@ -408,6 +479,9 @@ A record checked with session logs is re-run online with the same log files, und
 `rerun.sessionLogs` gives, as its `rerun.online` command names them (`--session-log-root` takes the
 root again if one was given); offline, `dunstan verify` needs no log
 (`hosted/test/parity.test.ts`, "two logs linked by parentSessionId, through the recorded GitHub").
+A DRAFT 0.2.0 record with review blocks (D.18) verifies offline with `dunstan verify --sig`
+(`hosted/test/parity.test.ts`, "hosted parity with dunstan check on review blocks (DRAFT D.18)");
+online `dunstan rerun` for a DRAFT record with review blocks is not defined (spec D.18).
 
 ## Legal texts
 

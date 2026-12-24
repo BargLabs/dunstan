@@ -206,3 +206,45 @@ runs `dunstan template --tests-ci` once CI has finished, so the block declares t
 recorded and the gate checks them against that run; if the 42 came from a local run, it declares
 that run with `--tests-local` and says CI publishes no test record. A suggestion that stays is still
 only a suggestion: the gate checks the block, and the prose remains the author's to stand behind.
+
+## Check a pull request from your agent's log
+
+DRAFT 0.2.0 (spec D.17.10). With no handback block, a Claude Code session's own transcript can
+still be checked. Convert it on the machine the agent ran on, in the repository's checkout, then
+give the log it writes to `dunstan check`:
+
+```sh
+dunstan session-log --from ~/.claude/projects/<project>/<session>.jsonl --out session.json
+dunstan check --repo example-org/example-repo --pr 7 --report-pr-body --session-log session.json
+```
+
+`dunstan session-log` reads the transcript and local git, and nothing else: no network and no
+model. `--repo-root` defaults to the root of the repository you run it in, and `--base` to the
+remote's default branch, as `dunstan template` finds it. It prints the session id, the number of
+writes and commands, the paths outside the repository it dropped, the commits it named, and the
+size before and after.
+
+The log it writes keeps no prompt, answer, thinking, file content, tool output or command text. A
+command is kept as its class (`test`, `build`, `lint` or unclassified); a path inside the
+repository becomes relative to its root, and a path outside it is dropped. So a secret typed on a
+command line does not leave your machine.
+
+It names a commit only when git confirms it: each commit between the merge base and `HEAD` whose
+committer time falls inside one of the session's shell calls, from the call's start to its result,
+to the whole second git keeps. A commit amended or rebased away is not on the branch, so it is not
+named, and a commit you make yourself outside the agent's shell calls is not named either. Two
+things it cannot tell: a commit you make in the same second as one of the agent's shell calls is
+counted as the session's, and so is every commit a rebase run inside a shell call rewrites.
+
+One transcript gives one log. For several sessions, run `dunstan session-log` once per transcript
+and give every log to `dunstan check`, with `--session-log` once each. Each session names the
+commits its own shell calls made: if one session wrote the files and another committed them, the
+check passes with both logs given.
+
+`dunstan check --session-log` refuses a transcript given straight to it, and prints the
+`dunstan session-log` line to run: `check` does not convert one, because converting reads a git
+checkout and `check` needs none.
+
+A `pass` from logs shows that the pull request's head commit came from a logged session and that no
+commit a log names is missing from the pull request. It does not check test counts, and it does not
+read the report's prose.

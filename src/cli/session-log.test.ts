@@ -250,8 +250,10 @@ describe('dunstan check --session-log', () => {
       reason: 'block_missing',
     });
     expect(on.record?.predicate.claims).toEqual([]);
+    // D.17.10: with logs and no block the pull request's files are read, so the write is settled.
+    expect(on.record?.predicate.evidence.files).toMatchObject({ status: 'ok' });
     expect(on.record?.predicate.observedClaims?.map((c) => c.reason)).toEqual([
-      'evidence_field_unpopulated:files',
+      undefined,
       'commit_format_differs',
     ]);
     expect(on.record?.predicate).toHaveProperty('sessionLogVerdict', {

@@ -11,6 +11,7 @@ import type { ProposedClaim } from '../advisory/extract.js';
 import type { WorkflowRunCoverage } from '../advisory/workflow-runs.js';
 import {
   applyReviewChain,
+  ciFailures as ciFailuresOf,
   type ReviewBlock,
   type ReviewBlockRecord,
   type ReviewChain,
@@ -20,6 +21,7 @@ import {
 } from '../check/index.js';
 import type {
   Block,
+  CiFailures,
   Claim,
   Evidence,
   ObservedClaim,
@@ -129,6 +131,9 @@ export interface Predicate {
   // DRAFT 0.2.0 only (D.18). The review blocks after a found block and whether they chain to the
   // pull request's head: the reviewer's or the operator's claims, never claim rows.
   reviewChain?: ReviewChain;
+  // DRAFT 0.2.0 only (D.19). The CI failures at the head and whether the block declares them: a
+  // finding beside the verdict, never part of `verdict` or `claims`.
+  ciFailures?: CiFailures;
   digests: {
     claims: string;
     evidence: string;
@@ -138,6 +143,7 @@ export interface Predicate {
     sessionLogVerdict?: string;
     sourceComparison?: string;
     reviewChain?: string;
+    ciFailures?: string;
   };
   rerun: { offline: string; online: string };
   assurance: Assurance;
@@ -308,6 +314,18 @@ export interface BuildInput {
   // found block and at least one, the record is DRAFT 0.2.0 with a reviewChain member; absent or
   // empty, the record is exactly as before.
   reviewBlocks?: readonly ReviewBlockRecord[];
+  // DRAFT 0.2.0 (D.19): record the CI failures the block does not declare. With a found block the
+  // record is DRAFT 0.2.0 with a ciFailures member; absent or false, the record is exactly as before.
+  ciFailures?: boolean;
+}
+
+// D.19: the finding of a found block, recomputed by offline verify from the same two inputs.
+export function ciFailuresFor(block: RecordBlock, evidence: Evidence): CiFailures | undefined {
+  return block.status === 'found' ? ciFailuresOf(block.value, evidence) : undefined;
+}
+
+export function ciFailuresDigest(finding: CiFailures): string {
+  return sha256Canonical(finding as unknown as JsonValue);
 }
 
 export function readerClaimsDigest(readerClaims: readonly ReaderClaim[]): string {
@@ -326,6 +344,7 @@ export function buildRecord(input: BuildInput): DunstanRecord {
   };
   if (input.forge !== undefined) subject.forge = { kind: input.forge.kind, host: input.forge.host };
   const chain = reviewChainFor(block, input.reviewBlocks, evidence);
+  const ciFinding = input.ciFailures === true ? ciFailuresFor(block, evidence) : undefined;
   const claims = claimsFor(block, evidence, repository, chain);
   const readerClaims = input.readerClaims?.map((c) => readReaderClaim(c, evidence, repository));
   const advisory =
@@ -372,12 +391,13 @@ export function buildRecord(input: BuildInput): DunstanRecord {
     evidence.pullRequestCommits !== undefined ||
     evidence.reviewCommits !== undefined ||
     evidence.agentFiles !== undefined ||
-    chain !== undefined;
+    chain !== undefined ||
+    ciFinding !== undefined;
   if (input.forge !== undefined) {
     // The GitLab profile carries no reader claims, advisories, baseline or scans in this draft.
     if (readerClaims !== undefined || advisory !== undefined || draftEvidence || scans) {
       throw new Error(
-        'a GitLab record carries no reader claims, advisories, baseline, test paths, trailers, session logs, review blocks or scans in this draft',
+        'a GitLab record carries no reader claims, advisories, baseline, test paths, trailers, session logs, review blocks, CI failures or scans in this draft',
       );
     }
     record.predicateType = GITLAB_PREDICATE_TYPE;
@@ -422,6 +442,12 @@ export function buildRecord(input: BuildInput): DunstanRecord {
   if (chain !== undefined) {
     record.predicate.reviewChain = chain;
     record.predicate.digests.reviewChain = reviewChainDigest(chain);
+  }
+  // D.19: the CI failures the block does not declare, worked out after the verdict and never read
+  // by it.
+  if (ciFinding !== undefined) {
+    record.predicate.ciFailures = ciFinding;
+    record.predicate.digests.ciFailures = ciFailuresDigest(ciFinding);
   }
   return record;
 }

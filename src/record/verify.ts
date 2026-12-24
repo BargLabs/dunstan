@@ -27,6 +27,8 @@ import {
   validateRecord,
 } from '../spec/schema.js';
 import {
+  ciFailuresDigest,
+  ciFailuresFor,
   claimsFor,
   type DunstanRecord,
   readerClaimsDigest,
@@ -309,6 +311,18 @@ export function verifyRecord(value: unknown): VerifyResult {
         sourceComparisonDigest(recorded),
       );
     }
+  }
+
+  // DRAFT 0.2.0 (D.19): the CI-failures finding is recomputed from the recorded block and the
+  // recorded evidence, and refused where it differs, as a digest that differs is. It is never read
+  // by the claims or the verdict, which are recomputed above without it.
+  if (draft && p.ciFailures !== undefined) {
+    differ('/predicate/ciFailures', p.ciFailures, ciFailuresFor(p.block, evidence) ?? null);
+    differ(
+      '/predicate/digests/ciFailures',
+      p.digests.ciFailures ?? null,
+      ciFailuresDigest(p.ciFailures),
+    );
   }
 
   return { ok: problems.length === 0, problems, record };

@@ -34,6 +34,8 @@ export interface Validator {
 export interface SchemaValidators {
   block: Validator;
   record: Validator;
+  draftRecord?: Validator;
+  reviewBlock?: Validator;
 }
 
 export function schemaId(file: string): string {
@@ -96,8 +98,9 @@ export function validateRecord(value: unknown): SchemaError[] {
   return validate(value) ? [] : toSchemaErrors(validate.errors);
 }
 
-// The DRAFT 0.2.0 record schema, which refers into the 0.1 one. It is compiled at first use and is
-// not among the precompiled validators: the hosted Worker writes 0.1 records only.
+// The DRAFT 0.2.0 record schema, which refers into the 0.1 one. In the hosted Worker bundle,
+// `draftRecord` and `reviewBlock` come from PRECOMPILED (hosted/build/standalone.ts) so Workers
+// never invoke Ajv's runtime codegen; elsewhere they are compiled at first use.
 let draftRecord: Validator | undefined;
 let draftBlock: Validator | undefined;
 let reviewBlock: Validator | undefined;
@@ -116,12 +119,12 @@ function draftValidators(): { record: Validator; block: Validator; review: Valid
 
 // A review block (DRAFT 0.2.0, D.18): `$defs/reviewBlock` of the DRAFT record schema.
 export function validateReviewBlock(value: unknown): SchemaError[] {
-  const validate = draftValidators().review;
+  const validate = PRECOMPILED?.reviewBlock ?? draftValidators().review;
   return validate(value) ? [] : toSchemaErrors(validate.errors);
 }
 
 export function validateDraftRecord(value: unknown): SchemaError[] {
-  const validate = draftValidators().record;
+  const validate = PRECOMPILED?.draftRecord ?? draftValidators().record;
   return validate(value) ? [] : toSchemaErrors(validate.errors);
 }
 

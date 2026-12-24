@@ -8648,11 +8648,11 @@ function countedCheckRuns(runs, excludedIds) {
   return [...latest.values()].filter((run) => !excluded.has(run.id) && !superseded(run)).sort((a, b) => a.id - b.id);
 }
 var NOT_FAILED_CONCLUSIONS = ["success", "skipped", "neutral"];
-function booleanRow(field, declared, reason, runs, failed, mismatch, unsettled) {
+function booleanRow(field, declared, reason, runs, failed2, mismatch, unsettled) {
   if (reason !== void 0) return unverifiable("count", field, declared, reason);
   if (runs.length === 0) return unverifiable("count", field, declared, "no_check_runs");
   let observed;
-  if (runs.some((r) => r.status === "completed" && failed(r.conclusion))) observed = false;
+  if (runs.some((r) => r.status === "completed" && failed2(r.conclusion))) observed = false;
   else if (runs.some((r) => r.status !== "completed")) {
     return unverifiable("count", field, declared, "checks_incomplete");
   } else {
@@ -8779,6 +8779,66 @@ function checkDeployedAt(block, evidence) {
 }
 function checkTime(block, evidence) {
   return [...checkMergedAt(block, evidence), ...checkDeployedAt(block, evidence)];
+}
+
+// src/check/ci-failures.ts
+function failed(run) {
+  return run.status === "completed" && (run.conclusion === null || !NOT_FAILED_CONCLUSIONS.includes(run.conclusion));
+}
+function ciFailures(block, evidence) {
+  const failures = [];
+  const checksDeclared = block.checks !== void 0;
+  const section = evidence.checkRuns;
+  let reason;
+  let runs = [];
+  if (section === void 0) reason = absentSection("checkRuns");
+  else if (section.status !== "ok") reason = unreadReason(section);
+  else {
+    runs = countedCheckRuns(section.runs, section.excludedIds);
+    for (const run of runs.filter(failed)) {
+      failures.push({
+        kind: "check_run",
+        id: run.id,
+        name: run.name,
+        conclusion: run.conclusion,
+        declared: checksDeclared
+      });
+    }
+    if (section.commit !== evidence.pullRequest.headSha) reason = "check_runs_not_at_head";
+    else if (runs.length === 0) reason = "no_check_runs";
+    else if (runs.some((r) => r.status !== "completed")) reason = "checks_incomplete";
+  }
+  const junit = (block.tests ?? []).filter((t) => t.record.kind === "junit");
+  for (const entry of evidence.testRecords ?? []) {
+    const named = junit.filter((t) => sameRecord(t.record, entry.record));
+    if (named.length === 0 || entry.status !== "ok") continue;
+    const declared = named.some((t) => t.failures !== void 0);
+    for (const run of entry.runs) {
+      if (run.failed > 0) {
+        failures.push({
+          kind: "test_record",
+          record: entry.record,
+          runId: run.runId,
+          failed: run.failed,
+          declared
+        });
+      }
+    }
+  }
+  const countedCheckRunsValue = section?.status === "ok" ? runs.length : null;
+  const finding = (state, why) => ({
+    state,
+    ...why === void 0 ? {} : { reason: why },
+    countedCheckRuns: countedCheckRunsValue,
+    failures
+  });
+  if (failures.some((f) => !f.declared)) return finding("not_declared");
+  if (reason !== void 0) return finding("unverifiable", reason);
+  if (failures.length > 0) return finding("declared");
+  if (!runs.some((r) => r.conclusion === "success")) {
+    return finding("unverifiable", "no_succeeded_check_runs");
+  }
+  return finding("none");
 }
 
 // src/check/review.ts
@@ -8913,8 +8973,8 @@ var JunitError = class extends Error {
   }
 };
 function countJunitWithSkipped(xml) {
-  const { executed, skipped, failed } = scanJunit(xml);
-  return { executed, skipped, failed };
+  const { executed, skipped, failed: failed2 } = scanJunit(xml);
+  return { executed, skipped, failed: failed2 };
 }
 var NAME = /[A-Za-z_:][-A-Za-z0-9_:.]*/y;
 var ENTITY = /&(?:lt|gt|amp|quot|apos|#[0-9]+|#x[0-9A-Fa-f]+);/y;
@@ -8924,7 +8984,7 @@ function scanJunit(xml) {
   let roots = 0;
   let executed = 0;
   let skipped = 0;
-  let failed = 0;
+  let failed2 = 0;
   let tagStart = 0;
   let root;
   const fail3 = (message) => {
@@ -8978,7 +9038,7 @@ function scanJunit(xml) {
     if (testcase?.skipped === true) skipped++;
     else if (testcase !== void 0) {
       executed++;
-      if (testcase.failed) failed++;
+      if (testcase.failed) failed2++;
     }
     if (stack.length === 0 && root !== void 0 && root.end < pos) {
       root.contentEnd = tagStart;
@@ -9056,7 +9116,7 @@ function scanJunit(xml) {
   }
   if (stack.length > 0) fail3(`unclosed <${stack.at(-1)?.name}>`);
   if (roots === 0 || root === void 0) return fail3("no root element");
-  return { executed, skipped, failed, root };
+  return { executed, skipped, failed: failed2, root };
 }
 
 // src/evidence/sarif.ts
@@ -10464,7 +10524,7 @@ async function readEvidence(client, input2) {
     if (closeTargetRefs.length > 0) {
       evidence.closeEvents = await readCloseEvents(client, repository, pr.number, closeTargetRefs);
     }
-    if (block.checks !== void 0) {
+    if (block.checks !== void 0 || input2.ciFailures === true) {
       evidence.checkRuns = await readCheckRuns(
         client,
         repository,
@@ -10526,6 +10586,8 @@ async function readEvidence(client, input2) {
         input2.reviewPaths ?? []
       );
     }
+  } else if (input2.sessionLogs === true) {
+    evidence.files = await readFiles(client, repository, pr);
   }
   if (input2.pullRequestCommits === true) {
     evidence.pullRequestCommits = await readCloseBase(client, repository, pr.number);
@@ -10537,7 +10599,7 @@ async function readEvidence(client, input2) {
 // src/record/checker.ts
 import { readFileSync } from "node:fs";
 var CHECKER_NAME = "dunstan";
-var CHECKER_VERSION = "0.1.30";
+var CHECKER_VERSION = "0.1.31";
 function checkerIdentity(artifact) {
   return {
     name: CHECKER_NAME,
@@ -10600,11 +10662,11 @@ var ForgeClient = class {
     if (result2.kind === "network") {
       read2 = { ok: false, status: null, error: "network", body: EMPTY };
     } else if (result2.body === null) {
-      const failed = result2.status < 200 || result2.status > 299;
+      const failed2 = result2.status < 200 || result2.status > 299;
       read2 = {
         ok: false,
         status: result2.status,
-        error: failed ? `http_${result2.status}` : "parse",
+        error: failed2 ? `http_${result2.status}` : "parse",
         body: EMPTY
       };
     } else if (result2.status < 200 || result2.status > 299) {
@@ -13480,6 +13542,12 @@ function rerunCommands(recordFile, onlineArgs = []) {
     online: ["dunstan rerun", recordFile, ...onlineArgs].join(" ")
   };
 }
+function ciFailuresFor(block, evidence) {
+  return block.status === "found" ? ciFailures(block.value, evidence) : void 0;
+}
+function ciFailuresDigest(finding) {
+  return sha256Canonical(finding);
+}
 function readerClaimsDigest(readerClaims) {
   return sha256Canonical(readerClaims);
 }
@@ -13494,6 +13562,7 @@ function buildRecord(input2) {
   };
   if (input2.forge !== void 0) subject.forge = { kind: input2.forge.kind, host: input2.forge.host };
   const chain = reviewChainFor(block, input2.reviewBlocks, evidence);
+  const ciFinding = input2.ciFailures === true ? ciFailuresFor(block, evidence) : void 0;
   const claims = claimsFor(block, evidence, repository, chain);
   const readerClaims = input2.readerClaims?.map((c) => readReaderClaim(c, evidence, repository));
   const advisory = input2.advisory === void 0 ? void 0 : advisorySection(
@@ -13526,11 +13595,11 @@ function buildRecord(input2) {
     }
   };
   const scans = isDraftBlock(block) || evidence.scanRecords !== void 0;
-  const draftEvidence = evidence.baseline !== void 0 || evidence.testPaths !== void 0 || evidence.trailers !== void 0 || evidence.sessionLogs !== void 0 || evidence.pullRequestCommits !== void 0 || evidence.reviewCommits !== void 0 || evidence.agentFiles !== void 0 || chain !== void 0;
+  const draftEvidence = evidence.baseline !== void 0 || evidence.testPaths !== void 0 || evidence.trailers !== void 0 || evidence.sessionLogs !== void 0 || evidence.pullRequestCommits !== void 0 || evidence.reviewCommits !== void 0 || evidence.agentFiles !== void 0 || chain !== void 0 || ciFinding !== void 0;
   if (input2.forge !== void 0) {
     if (readerClaims !== void 0 || advisory !== void 0 || draftEvidence || scans) {
       throw new Error(
-        "a GitLab record carries no reader claims, advisories, baseline, test paths, trailers, session logs, review blocks or scans in this draft"
+        "a GitLab record carries no reader claims, advisories, baseline, test paths, trailers, session logs, review blocks, CI failures or scans in this draft"
       );
     }
     record.predicateType = GITLAB_PREDICATE_TYPE;
@@ -13567,6 +13636,10 @@ function buildRecord(input2) {
   if (chain !== void 0) {
     record.predicate.reviewChain = chain;
     record.predicate.digests.reviewChain = reviewChainDigest(chain);
+  }
+  if (ciFinding !== void 0) {
+    record.predicate.ciFailures = ciFinding;
+    record.predicate.digests.ciFailures = ciFailuresDigest(ciFinding);
   }
   return record;
 }
@@ -13870,6 +13943,7 @@ var FILES = { "handback-block-0.1.schema.json": `{
           "items": { "$ref": "#/$defs/sourceComparison" }
         },
         "reviewChain": { "$ref": "#/$defs/reviewChain" },
+        "ciFailures": { "$ref": "#/$defs/ciFailures" },
         "digests": {
           "type": "object",
           "required": ["claims", "evidence"],
@@ -13882,7 +13956,8 @@ var FILES = { "handback-block-0.1.schema.json": `{
             "observedClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "sessionLogVerdict": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "sourceComparison": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
-            "reviewChain": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
+            "reviewChain": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "ciFailures": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
           }
         },
         "rerun": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/rerun" },
@@ -13919,6 +13994,12 @@ var FILES = { "handback-block-0.1.schema.json": `{
         "reviewChain": {
           "properties": {
             "digests": { "required": ["reviewChain"] },
+            "block": { "properties": { "status": { "const": "found" } } }
+          }
+        },
+        "ciFailures": {
+          "properties": {
+            "digests": { "required": ["ciFailures"] },
             "block": { "properties": { "status": { "const": "found" } } }
           }
         }
@@ -14706,6 +14787,53 @@ var FILES = { "handback-block-0.1.schema.json": `{
           }
         }
       ]
+    },
+    "ciFailures": {
+      "description": "D.19: the CI failures at the declared head and whether the found block declares them, worked out from the block and the evidence (checkRuns, counted as section 7.5 counts them, and the declared junit records' testRecords). A finding beside the verdict: it is no claim row and never enters the verdict. reason only on unverifiable. countedCheckRuns is null when the check runs could not be counted.",
+      "type": "object",
+      "required": ["state", "countedCheckRuns", "failures"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["not_declared", "unverifiable", "declared", "none"] },
+        "reason": { "$ref": "record-0.1.schema.json#/$defs/claimReason" },
+        "countedCheckRuns": {
+          "oneOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }]
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["kind", "id", "name", "conclusion", "declared"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "check_run" },
+                  "id": { "type": "integer", "minimum": 1 },
+                  "name": { "type": "string" },
+                  "conclusion": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+                  "declared": { "type": "boolean" }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["kind", "record", "runId", "failed", "declared"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "test_record" },
+                  "record": { "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord" },
+                  "runId": { "type": "integer", "minimum": 1 },
+                  "failed": { "type": "integer", "minimum": 1 },
+                  "declared": { "type": "boolean" }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "if": { "properties": { "state": { "const": "unverifiable" } } },
+      "then": { "required": ["reason"] },
+      "else": { "not": { "required": ["reason"] } }
     },
     "sourceComparison": {
       "description": "D.17.8: one difference between a found block and the session logs. No verdict. value is the path for declared_not_written and written_not_declared, the reason the pull request's file list was not read in full for files_not_read, the block's head commit for head_not_in_logs, and null for tests_declared_no_test_command.",
@@ -15593,7 +15721,7 @@ function draftValidators() {
   return { record: draftRecord, block: draftBlock, review: reviewBlock };
 }
 function validateReviewBlock(value) {
-  const validate = draftValidators().review;
+  const validate = PRECOMPILED?.reviewBlock ?? draftValidators().review;
   return validate(value) ? [] : toSchemaErrors(validate.errors);
 }
 function validateDraftBlock(value) {
@@ -15800,7 +15928,9 @@ async function checkAt(input2, pr) {
     excludedCheckRunIds: [...input2.excludedCheckRunIds ?? [], ...ownRuns],
     ...input2.baseTests === true ? { baseTests: true } : {},
     ...input2.trailers === true ? { trailers: true } : {},
+    ...input2.ciFailures === true ? { ciFailures: true } : {},
     ...input2.sessionLogs !== void 0 && sessionLogNeedsCommits(input2.sessionLogs.entries, pr.evidence.headSha) ? { pullRequestCommits: true } : {},
+    ...input2.sessionLogs === void 0 ? {} : { sessionLogs: true },
     ...reviewFrom === void 0 ? {} : { reviewFrom, reviewPaths }
   });
   if (input2.testPaths !== void 0 && input2.testPaths.length > 0 && found !== null) {
@@ -15833,7 +15963,8 @@ async function checkAt(input2, pr) {
       workflowRunsTruncated: citedRuns?.truncated ?? false
     },
     ...input2.forge === void 0 ? {} : { forge: input2.forge },
-    ...reviewBlocks.length === 0 ? {} : { reviewBlocks }
+    ...reviewBlocks.length === 0 ? {} : { reviewBlocks },
+    ...input2.ciFailures === true ? { ciFailures: true } : {}
   });
 }
 

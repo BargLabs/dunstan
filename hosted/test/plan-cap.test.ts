@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { issueKeySql, newApiKey } from '../scripts/issue-key.js';
 import { setRetentionSql } from '../scripts/set-retention.js';
 import { type Deps, handle } from '../src/app.js';
-import type { Database } from '../src/env.js';
+import type { Database, Env } from '../src/env.js';
 import {
   acquireLease,
   FREE_MONTHLY_LIMIT,
@@ -31,7 +31,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.30', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.31', digest: { sha256: 'a'.repeat(64) } };
 // 4 Oct 2026: the billing month is 2026-10.
 const NOW = new Date('2026-10-04T12:00:00Z');
 const MONTH = '2026-10';
@@ -147,10 +147,15 @@ interface Answered {
   error: { code: string; plan?: string; [member: string]: unknown };
 }
 
-async function check(k: string, d = deps(), body: Record<string, unknown> = {}) {
+async function check(
+  k: string,
+  d = deps(),
+  body: Record<string, unknown> = {},
+  env: Partial<Env> = {},
+) {
   const response = await handle(
     checkRequest(k, { repository: REPO, pullRequest: PR, report: scenarioReport(), ...body }),
-    emulated.env,
+    { ...emulated.env, ...env },
     d,
   );
   return { status: response.status, body: (await response.json()) as Answered };
@@ -189,7 +194,7 @@ describe('selection on Free', () => {
       status: 'skipped',
       reason: 'no_selection_signal',
       signals: [],
-      signalsRead: ['tool_signature_body', 'handback_block', 'customer_label'],
+      signalsRead: ['agent_account', 'tool_signature_body', 'handback_block', 'customer_label'],
     });
     expect(r.body.verdict).toBeUndefined();
     expect(await stored()).toBe(0);
@@ -233,7 +238,8 @@ describe('selection on Free', () => {
       record_count: 1,
       has_checked_claim: 1,
       signals_json: '["handback_block"]',
-      signals_read_json: '["tool_signature_body","handback_block","customer_label"]',
+      signals_read_json:
+        '["agent_account","tool_signature_body","handback_block","customer_label"]',
       merged_at: null,
       billing_month: null,
     });
@@ -247,6 +253,63 @@ describe('selection on Free', () => {
     const r = await check(await key(), deps(github({ body: 'no marks' })));
     expect(r.status).toBe(200);
     expect(r.body.status).toBe('skipped');
+  });
+});
+
+// Signal A through the deployed path: the Worker reads hosted/agent-accounts.json, from its build,
+// unless AGENT_ACCOUNTS is set (#207).
+describe('selection signal A and the published agent-account list', () => {
+  beforeEach(async () => setPlan('free'));
+
+  const PLAIN = 'Please pull these awesome changes in!';
+  const byAuthor = (login: string) =>
+    deps(github({ user: { login, type: 'Bot' }, body: PLAIN, labels: [] }));
+
+  it('selects a pull request by Copilot with no tool line, block or label, AGENT_ACCOUNTS unset', async () => {
+    expect(emulated.env.AGENT_ACCOUNTS).toBeUndefined();
+    const r = await check(await key(), byAuthor('Copilot'));
+    expect(r.status).toBe(200);
+    expect(r.body.status).toBe('checked');
+    expect(await ledger()).toMatchObject({
+      signals_json: '["agent_account"]',
+      signals_read_json:
+        '["agent_account","tool_signature_body","handback_block","customer_label"]',
+    });
+  });
+
+  it('reads the published list when AGENT_ACCOUNTS is empty', async () => {
+    const r = await check(await key(), byAuthor('Copilot'), {}, { AGENT_ACCOUNTS: '' });
+    expect(r.body.status).toBe('checked');
+  });
+
+  it('reads only AGENT_ACCOUNTS when it is set to another valid list', async () => {
+    const env = { AGENT_ACCOUNTS: '["someone-else[bot]"]' };
+    const k = await key();
+    const r = await check(k, byAuthor('Copilot'), {}, env);
+    expect(r.body).toEqual({
+      status: 'skipped',
+      reason: 'no_selection_signal',
+      signals: [],
+      signalsRead: ['agent_account', 'tool_signature_body', 'handback_block', 'customer_label'],
+    });
+    expect((await check(k, byAuthor('someone-else[bot]'), {}, env)).body.status).toBe('checked');
+  });
+
+  it('leaves A unread when AGENT_ACCOUNTS is set but invalid, without falling back to the file', async () => {
+    const r = await check(await key(), byAuthor('Copilot'), {}, { AGENT_ACCOUNTS: 'not json' });
+    expect(r.body).toEqual({
+      status: 'skipped',
+      reason: 'no_selection_signal',
+      signals: [],
+      signalsRead: ['tool_signature_body', 'handback_block', 'customer_label'],
+    });
+    expect(await stored()).toBe(0);
+  });
+
+  it('does not select a pull request by the ordinary user account copilot-swe-agent', async () => {
+    const r = await check(await key(), byAuthor('copilot-swe-agent'));
+    expect(r.body).toMatchObject({ status: 'skipped', reason: 'no_selection_signal', signals: [] });
+    expect(await ledger()).toBeNull();
   });
 });
 

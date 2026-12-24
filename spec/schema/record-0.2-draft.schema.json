@@ -111,6 +111,7 @@
           "items": { "$ref": "#/$defs/sourceComparison" }
         },
         "reviewChain": { "$ref": "#/$defs/reviewChain" },
+        "ciFailures": { "$ref": "#/$defs/ciFailures" },
         "digests": {
           "type": "object",
           "required": ["claims", "evidence"],
@@ -123,7 +124,8 @@
             "observedClaims": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "sessionLogVerdict": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
             "sourceComparison": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
-            "reviewChain": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
+            "reviewChain": { "$ref": "record-0.1.schema.json#/$defs/sha256" },
+            "ciFailures": { "$ref": "record-0.1.schema.json#/$defs/sha256" }
           }
         },
         "rerun": { "$ref": "record-0.1.schema.json#/$defs/predicate/properties/rerun" },
@@ -160,6 +162,12 @@
         "reviewChain": {
           "properties": {
             "digests": { "required": ["reviewChain"] },
+            "block": { "properties": { "status": { "const": "found" } } }
+          }
+        },
+        "ciFailures": {
+          "properties": {
+            "digests": { "required": ["ciFailures"] },
             "block": { "properties": { "status": { "const": "found" } } }
           }
         }
@@ -947,6 +955,53 @@
           }
         }
       ]
+    },
+    "ciFailures": {
+      "description": "D.19: the CI failures at the declared head and whether the found block declares them, worked out from the block and the evidence (checkRuns, counted as section 7.5 counts them, and the declared junit records' testRecords). A finding beside the verdict: it is no claim row and never enters the verdict. reason only on unverifiable. countedCheckRuns is null when the check runs could not be counted.",
+      "type": "object",
+      "required": ["state", "countedCheckRuns", "failures"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["not_declared", "unverifiable", "declared", "none"] },
+        "reason": { "$ref": "record-0.1.schema.json#/$defs/claimReason" },
+        "countedCheckRuns": {
+          "oneOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }]
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["kind", "id", "name", "conclusion", "declared"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "check_run" },
+                  "id": { "type": "integer", "minimum": 1 },
+                  "name": { "type": "string" },
+                  "conclusion": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+                  "declared": { "type": "boolean" }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["kind", "record", "runId", "failed", "declared"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "test_record" },
+                  "record": { "$ref": "handback-block-0.1.schema.json#/$defs/junitRecord" },
+                  "runId": { "type": "integer", "minimum": 1 },
+                  "failed": { "type": "integer", "minimum": 1 },
+                  "declared": { "type": "boolean" }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "if": { "properties": { "state": { "const": "unverifiable" } } },
+      "then": { "required": ["reason"] },
+      "else": { "not": { "required": ["reason"] } }
     },
     "sourceComparison": {
       "description": "D.17.8: one difference between a found block and the session logs. No verdict. value is the path for declared_not_written and written_not_declared, the reason the pull request's file list was not read in full for files_not_read, the block's head commit for head_not_in_logs, and null for tests_declared_no_test_command.",

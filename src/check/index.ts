@@ -21,6 +21,7 @@ export {
   sameIssue,
   verdictClaims,
 } from './checks.js';
+export { ciFailures } from './ci-failures.js';
 export {
   applyReviewChain,
   type ReviewBlock,

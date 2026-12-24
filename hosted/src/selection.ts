@@ -2,7 +2,8 @@
 // decides, from what the pull request itself shows in GitHub's pull request answer, never the
 // caller's workflow:
 //
-//   A  agent_account        its author is on the agent-account list (AGENT_ACCOUNTS, a JSON list)
+//   A  agent_account        its author is on the agent-account list: hosted/agent-accounts.json,
+//                           published with each release, or AGENT_ACCOUNTS when set (a JSON list)
 //   B  tool_signature_body  its body has a line a coding tool writes ("Generated with [Claude Code]",
 //                           "Co-authored-by: Claude", ...)
 //   C  handback_block       its body has a dunstan-handback block
@@ -17,6 +18,7 @@
 // records, so the two read the same ledger the same way.
 
 import { scanHandbackBlocks } from '../../src/spec/extract.js';
+import PUBLISHED from '../agent-accounts.json' with { type: 'json' };
 import { GITHUB_HEADERS } from './github-app.js';
 import { GITHUB_API_ORIGIN, type GuardedTransport } from './transport.js';
 
@@ -108,6 +110,14 @@ export function parseAgentAccounts(raw: string | undefined): ReadonlySet<string>
   const login = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
   if (!accounts.every((a) => typeof a === 'string' && login.test(a))) return null;
   return new Set(accounts.map((a: string) => a.toLowerCase()));
+}
+
+// The list signal A reads. Unset or empty, AGENT_ACCOUNTS leaves the published list
+// (hosted/agent-accounts.json, imported into the build) in force; set, it replaces that list. Set
+// but invalid, A is not read: the operator set it on purpose, so the file is not a fallback.
+export function agentAccountsFor(raw: string | undefined): ReadonlySet<string> | null {
+  if (raw === undefined || raw === '') return parseAgentAccounts(JSON.stringify(PUBLISHED));
+  return parseAgentAccounts(raw);
 }
 
 function withoutComments(body: string): string {

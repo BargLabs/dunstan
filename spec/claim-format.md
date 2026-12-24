@@ -816,7 +816,9 @@ claim row or a verdict. One thing about session logs is not context: with no blo
 verdict comes from its logs (D.17.9), and a line under the verdict says so. Nor are review blocks
 (D.18): when they chain from the handback block's head to the pull request's head, the head row
 passes and their files the agent's own commits did not change are not undeclared; a line under the
-verdict says whether they did.
+verdict says whether they did. And it can carry a finding on CI failures (D.19): a failed check
+run at the head, or failed test cases in a declared record, that the block does not declare, printed
+after the verdict as "not mentioned in the handback block", never as a claim row or a verdict.
 
 ## 9. The record
 
@@ -1820,7 +1822,7 @@ which a checker reads only when asked to.
 
 ### D.2 The record
 
-A record that carries `readerClaims`, `advisory` (D.11), `observedClaims` (D.17), `reviewChain` (D.18), the evidence member `baseline` (D.13), `testPaths` (D.14), `scanRecords` (D.15), `trailers` (D.16), `sessionLogs` or `pullRequestCommits` (D.17), or `reviewCommits` or `agentFiles` (D.18), or a DRAFT block (D.15), has `predicateType`
+A record that carries `readerClaims`, `advisory` (D.11), `observedClaims` (D.17), `reviewChain` (D.18), `ciFailures` (D.19), the evidence member `baseline` (D.13), `testPaths` (D.14), `scanRecords` (D.15), `trailers` (D.16), `sessionLogs` or `pullRequestCommits` (D.17), or `reviewCommits` or `agentFiles` (D.18), or a DRAFT block (D.15), has `predicateType`
 `https://barglabs.ai/dunstan/record/v0.2-draft` and `spec` `"0.2.0-draft"`, and validates against
 `spec/schema/record-0.2-draft.schema.json`. That schema refers to the 0.1 schema for every member the
 two share. A record with none of them is written to 0.1, unchanged.
@@ -1835,7 +1837,9 @@ found block and a log a supported adapter read, the predicate also gains `source
 gains `sessionLogVerdict` and `digests.sessionLogVerdict` instead, and its `verdict` is the logs'
 (D.17.9). With a found block and at least one review block after it, the predicate gains
 `reviewChain` and `digests.reviewChain`, and the evidence `reviewCommits` and `agentFiles` when the
-blocks are valid (D.18).
+blocks are valid (D.18). With `dunstan check --ci-failures` and a found block, the predicate gains
+`ciFailures` and `digests.ciFailures`, and the evidence holds `checkRuns` whether or not the block
+declares `checks` (D.19).
 
 ### D.3 Record items
 
@@ -2078,7 +2082,10 @@ names and email addresses a `Co-Authored-By` or `Assisted-by` trailer gives; sti
 message. With session logs (D.17), it would also publish session ids and their parents; harness,
 agent and model names; tool names and event ids; the repository paths a session's tools wrote;
 command classes and pattern ids; the commits a log names; and the pull request's commit ids. Never a
-prompt, a response, a command string, an absolute path or a hash.
+prompt, a response, a command string, an absolute path or a hash. With the CI-failures finding
+(D.19), it would also publish the names, statuses, conclusions and ids of the check runs at the
+head, with their check suites, apps and workflow runs, which a 0.1 record holds only when the block
+declares `checks`; and which of them, and which declared test records' runs, failed.
 
 ### D.10 Open questions for the operator
 
@@ -2435,6 +2442,30 @@ nothing is at that path at the head.
    unchanged.
 
 ### D.12 Changes to this draft
+
+- **2026-12-24.** D.17.10, a converted transcript and the file list with no block (#232). With
+  session logs and no block, the pull request's files are read, once, by the read and route a block
+  reads them by, so a log's `file_written` claims are settled; nothing else a block needs is read.
+  A log whose top-level `dunstanSessionLog` is `"0.1"` (the form `dunstan session-log` writes) names
+  each path relative to the repository's root and each command by its class and pattern, and the
+  extractor reads both back as they are; a log without the member is read as before. The commits
+  of such a log come from git: each commit of `merge-base(base, HEAD)..HEAD` whose committer time
+  falls inside one of the session's completed shell calls. D.17.1, D.17.2 and D.17.4 are amended.
+  D.17.9's rule is unchanged, and so are the rules and their digest. Reference implementation:
+  `src/sessionlog/trim.ts`, `dunstan session-log`, and `readEvidence` in `src/evidence/github.ts`.
+
+- **2026-12-23.** D.19, CI failures the block does not declare (the record-input brief's item 2,
+  report-only). `dunstan check --ci-failures` reads the check runs at the head even when the block
+  declares no `checks`, once per head, and records `predicate.ciFailures` with
+  `digests.ciFailures`: `not_declared`, `unverifiable` (with section 7.5's reason), `declared` or
+  `none`, from the counted check runs (section 7.5's set, the checker's own runs left out) and the
+  declared `junit` records' failed counts. Printed after the verdict as context; no claim row, no
+  verdict and no exit status changes, and the `checks` and `tests` rows are computed as before.
+  D.2, D.9 and section 8.3 name it. The DRAFT schema gains `ciFailures` (a predicate member and a
+  `$defs` entry) and `digests.ciFailures`. Section 6's table is unchanged; D.19 says when a DRAFT
+  record holds `checkRuns` without a `checks` claim. A record written without the option, a GitLab
+  record and a hosted record are written as before. Reference implementation:
+  `src/check/ci-failures.ts`, `ciFailureContextLines` in `src/cli/context.ts`.
 
 - **2026-12-19.** D.18, review blocks, by the operator's ruling of 2026-12-18 (an agent's block is
   never rewritten or moved; each later push is declared in a `dunstan-review` block). `dunstan
@@ -3206,6 +3237,8 @@ the record:
 
 GitHub only in this draft. The CLI reads each log from a file; a hosted check takes each log posted
 inline with its SHA-256 and never fetches one (D.17.7, item 4). No Action input or MCP tool option.
+A harness transcript is not a session log: the reference checker refuses one and names the command
+that converts it on the agent's machine (D.17.10).
 
 #### D.17.2 Extraction
 
@@ -3241,7 +3274,8 @@ e5f7c58b2e22b164b7fd410d17060b2c37d96c9f13019900fadafd50165e6ea7
 gives the repository's root there with `--session-log-root <abs path>`. A path is mapped to a
 repository path only when it lies under the root and the rest holds no empty, `.` or `..` segment
 and no NUL; any other path is unmapped. Without `--session-log-root` every path is unmapped. The
-checker never guesses a root.
+checker never guesses a root. A log in the trimmed form of D.17.10 is the one exception: its paths
+are already relative to the root, and are read as D.17.10 gives.
 
 A log that is not JSON, is not a JSON object, has no `timeline` array or has no `sessionId` string
 is refused: the command exits with a usage error naming the file, and no record is written.
@@ -3320,7 +3354,7 @@ verdict. Each claim is decided in this order, from the recorded evidence only:
 | `kind` | `value` | `pass` when | Otherwise |
 | --- | --- | --- | --- |
 | `commit_produced` | a commit | it is 40 hex and is `pullRequest.headSha`, or is in `pullRequestCommits` | 64 hex or another form: `commit_format_differs`. Not the head, and `pullRequestCommits` unread: its read status's reason (`source_unreadable:pull_request_commits`), or `evidence_field_unpopulated:pullRequestCommits` where it is absent. Read, and so read in full (section 7.4), and not in it: `fail`, `commit_not_in_pull_request` (D.17.9) |
-| `file_written` | a repository path | the write completed and the path is a `files.entries` entry's `path` or `previousPath` | in this order: `write_not_completed`; `path_unmapped`; the file list's read status (`evidence_field_unpopulated:files` where there is none, as with no block); `file_list_truncated` where the list is incomplete; `path_not_in_pull_request` |
+| `file_written` | a repository path | the write completed and the path is a `files.entries` entry's `path` or `previousPath` | in this order: `write_not_completed`; `path_unmapped`; the file list's read status (`evidence_field_unpopulated:files` where there is none, as in a record from before D.17.10 with no block); `file_list_truncated` where the list is incomplete; `path_not_in_pull_request` |
 | `command_run` | the command's class | never | `command_local_only` for a classified command, `command_unclassified` otherwise. A command run on the agent's machine has no counterpart in the record; CI's check runs are section 7.5's |
 
 New reasons, DRAFT (section 16): `commit_not_in_pull_request`, `commit_format_differs`,
@@ -3519,6 +3553,62 @@ scope without it.
 
 **What it newly publishes.** Nothing beyond D.17.6.
 
+#### D.17.10 A converted transcript, and the file list with no block
+
+This subsection is DRAFT. It changes no rule of D.17.9 and no rule of the extractor's rules.
+
+**Why.** A customer should get a check without asking the agent for a block. A harness's own
+transcript names no commit and keeps every command line and absolute path, and with no block the
+file list was not read, so a log's writes could not be settled. Everything needed is in the
+transcript or in the local git repository.
+
+**The file list with no block.** With session logs and a `missing` block, the checker reads the
+pull request's files once, by the same read and route as with a block (section 7.3), into
+`evidence.files`. Nothing else a block needs is read. A list that cannot be read, or is cut short,
+is recorded as such and leaves each write it cannot settle `unverifiable` (D.17.4); it never makes a
+verdict `pass`. With a block, or with no logs, the reads are as before.
+
+**The trimmed form.** A log whose top-level `dunstanSessionLog` is the string `"0.1"`:
+
+- names each written path relative to the repository's root. Such a path is mapped as it is when it
+  does not start with `/` and holds no empty, `.` or `..` segment and no NUL; any other is
+  unmapped. `--session-log-root` is not read for it;
+- names a shell command by `tool_input.commandClass` (`test`, `build`, `lint` or `unclassified`)
+  and, for a class the rules give, `tool_input.commandPattern`, the id of the pattern that matched.
+  Where `tool_input.command` is absent, the extractor reads the class and pattern back as they are
+  when the pattern is one of that class's in the rules, and as `unclassified` otherwise. It never
+  reads a class a pattern does not name;
+- is otherwise a session log as D.17.1 gives one. A log without the member, or with another value,
+  is read exactly as before.
+
+**Converting a transcript.** The reference tool is `dunstan session-log --from <transcript.jsonl>
+[--repo-root <dir>] [--base <ref>] --out <log.json>`, run on the agent's machine, in the
+repository's checkout. It reads the transcript and local git, and nothing else: no network and no
+model. One transcript gives one log. It writes the trimmed form, with no prompt, answer, thinking,
+file content, tool output or command text. A written path outside the repository is dropped and
+counted, and every tool other than a write or shell tool keeps its name and no input.
+
+**Where its commits come from.** From git, never from the transcript's text (D.17.2: nothing is read
+from a tool's output). Of the commits `merge-base(base, HEAD)..HEAD`, the log's `affectedEntities`
+names each one whose committer time falls inside one of the session's completed shell calls: from
+the call's `preToolUse` timestamp to its `postToolUse` timestamp, both truncated to whole seconds as
+git keeps them, both ends included. A shell call with no result has no window.
+
+What this shows, and what it does not:
+
+- A commit amended or rebased away is not on the branch, so it is not named; a session that commits
+  and then amends names only the final commit.
+- A commit a person makes outside every shell call of the session is not named.
+- A person who commits in the same second as one of the agent's shell calls is counted as the
+  session's. So is every commit a rebase run inside a shell call rewrites, a person's too, since a
+  rebase sets each commit's committer time to the time it ran.
+- A commit made inside a shell call, on a clock that differs from the transcript's, can fall outside
+  every window and not be named.
+
+**What a `pass` from logs shows.** With no block, a `pass` (D.17.9) shows that the pull request's
+head commit came from a logged session and that no commit a log names is missing from the pull
+request. It does not check test counts, and it does not read the report's prose.
+
 ### D.18 Review blocks: commits declared after the handback's head
 
 This subsection is DRAFT, as is everything under DRAFT 0.2.0. It changes the verdict of a record
@@ -3664,6 +3754,113 @@ is not defined.
 **What it newly publishes.** Beyond section 14: the review blocks as written, and the names of the
 files each commit after the handback block's head changes, with each commit's parents, and which of
 the paths the review blocks list the agent's own commits changed.
+
+### D.19 CI failures the block does not declare
+
+This subsection is DRAFT, as is everything under DRAFT 0.2.0. It adds no claim row and changes no
+verdict.
+
+**Why.** The checker reads the check runs at the head only when the block declares `checks`
+(section 6), and compares a `junit` record's failed test cases only when a `tests` entry declares
+`failures` (section 7.5). A block that declares only `headCommit` and `filesChanged` can pass on a
+head whose test job failed, and the record then holds nothing that shows the failure. That is
+correct as a verdict: a pass covers the claims the block declares (section 8.2). This subsection
+makes such a failure visible beside the verdict, as a finding of its own, never folded into it. It
+is worked out from the block and from CI's own record; the report's prose is not read.
+
+**Given.** Only when the consumer asks: `dunstan check --ci-failures`. Without it nothing here is
+read, recorded or printed. GitHub only in this draft, and the CLI only: no Action input, MCP tool
+option or hosted read, and `dunstan rerun` does not ask for it.
+
+**What is read.** Only for a found block. The check runs at `headCommit`, with the workflow runs
+listing, exactly as section 6 reads `checkRuns`, whether or not the block declares `checks`. When
+`checks` is declared, that read is the one section 6 already makes: the check runs of one head are
+never read twice. For each `junit` record the block declares, the failed test cases its
+`testRecords` entry already holds (section 7.5); nothing more is read for them. No other read, and
+no read at all without the option.
+
+**Counted runs.** The runs section 7.5 counts: the latest run per key, less the runs the checker
+excluded and the earlier runs of an excluded run's identity. The checker's own run and its earlier
+runs are not counted.
+
+**A failure.** Either of:
+
+- a completed counted run whose conclusion is not in section 7.5's closed list of conclusions that
+  do not fail (`success`, `skipped`, `neutral`): `failure`, `cancelled`, `timed_out`,
+  `action_required`, `stale`, `startup_failure`, no conclusion, and any conclusion this
+  specification does not name;
+- a candidate run of a declared `junit` record whose `failed` is above 0. Each such run is one
+  failure, named by the record and its run id. A record whose read is not `ok` adds no failure and
+  takes nothing away: the job that writes it is a check run, counted above.
+
+**Declared.** A failing check run is declared when the block declares `checks`, with any member:
+section 7.5's `checks` rows settle it, and a false declaration shows there as a fail, not here. A
+record's failures are declared when a `tests` entry naming that record declares `failures`: its
+count row settles them.
+
+**The finding.** One of four states, decided in this order:
+
+1. `not_declared`: at least one failure is not declared. This wins over every other state: a
+   failure found is a fact, even beside an unreadable read or a run still in progress.
+2. `unverifiable`, with the reason section 7.5 would give, when the check runs cannot show every
+   failure: `source_unreadable:check_runs`, `source_unreadable:workflow_runs`,
+   `evidence_field_unpopulated:checkRuns` (a section absent from evidence written by hand),
+   `check_runs_not_at_head` (read at a `headCommit` that is not the pull request's head),
+   `no_check_runs`, `checks_incomplete` (a counted run not completed), and, where no failure was
+   found, `no_succeeded_check_runs` (no counted run concluded `success`). Never `none`.
+3. `declared`: failures were found, and every one is declared.
+4. `none`: every counted run completed, at least one concluded `success`, none failed, and no
+   declared `junit` record shows failed test cases.
+
+**Never.** No claim row, no change to the verdict or to the exit status, and no change to how the
+`checks` and `tests` rows are computed: they read the same evidence as without the option. The
+report outside the block is not read, by a model or by the advisory extractor (D.11). The class is
+always named with the words "in the handback block" ("CI failure not mentioned in the handback
+block"), so it never says what the prose does or does not say. A finding is not a claim, and not
+evidence that a claim holds.
+
+**The record.** With the option and a found block, `evidence.checkRuns` is written even when the
+block declares no `checks`; that is the one case in which a record holds `checkRuns` without a
+`checks` claim (section 6's table is unchanged). The finding is the predicate member `ciFailures`:
+`{state, reason?, countedCheckRuns, failures}`. `reason` is present exactly when `state` is
+`unverifiable`. `countedCheckRuns` is the number of counted runs, or `null` when the check runs
+could not be counted. `failures` lists every failure found, declared or not: the check runs first,
+in ascending `id`, each `{kind: "check_run", id, name, conclusion, declared}`; then the records, in
+`testRecords` order and each record's runs in ascending `runId`, each `{kind: "test_record",
+record, runId, failed, declared}`. `digests.ciFailures` is the SHA-256 over the JCS bytes of the
+member (section 10), REQUIRED with it; `digests.evidence` covers `checkRuns`, as it covers every
+section. A record that holds `ciFailures` is a DRAFT record (D.2) and validates against
+`$defs/ciFailures` of `record-0.2-draft.schema.json`. A record of a report with no found block is
+written as without the option.
+
+**What it shows.** After the verdict, as context (section 8.3), the reference checker prints one
+of:
+
+- for check runs: `CI failure not mentioned in the handback block: <n> failing check run(s) at
+  <sha12>: <name> (<conclusion>), ...; the block declares no checks. Not part of the verdict; the
+  report's prose is not read.`
+- for each record run: `CI failure not mentioned in the handback block: record <workflow> / <job> /
+  <artifact> / <path>, run <runId>: <failed> failed; its tests entry declares no failures. Not part
+  of the verdict.`
+- `CI failures: declared in the handback block (the checks and tests rows settle them).`
+- `CI failures: none at <sha12> (<k> counted check runs, all completed).`
+- `CI failures: unverifiable (<reason>).`
+
+Names a check run gives are printed with control characters escaped.
+
+**What it does not show.** That the failure matters, or that the agent saw it: a flaky job or an
+unrelated required check fails the same way. That the prose of the report is silent about it: the
+prose is not read. Nor anything about a head other than `headCommit`, or about checks a workflow
+the pull request changed no longer runs (section 8.3).
+
+**Re-running.** Offline verify recomputes `ciFailures` from `block.value` and the recorded evidence,
+and its digest, and refuses a record whose finding or digest differs, naming
+`/predicate/ciFailures` or `/predicate/digests/ciFailures`; the claims and the verdict are
+recomputed without it. As in D.8, an online re-run of a DRAFT record is not defined.
+
+**What it newly publishes.** Beyond section 14: the names, statuses, conclusions and ids of the
+check runs at the head, with their check suites, apps and workflow runs, which a 0.1 record holds
+only when the block declares `checks`.
 
 ## Survey 0.1: the settleability report
 

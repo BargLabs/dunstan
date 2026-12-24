@@ -14,6 +14,7 @@ import {
   Response as MiniflareResponse,
 } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fakeGitHub } from '../../src/__tests__/fake-github.js';
 import { verifyRecord } from '../../src/record/verify.js';
 import { parseStrictJson } from '../../src/spec/json.js';
 import { buildHosted, type HostedBuild } from '../build/build.js';
@@ -50,6 +51,7 @@ let DB: Database;
 let RECORDS: RecordBucket;
 const signing = sshSigningKey();
 const outbound: { method: string; url: string; accept: string | null; body?: string }[] = [];
+let customGitHub: typeof fetch | null = null;
 
 function wranglerSetting(name: string): string {
   const toml = readFileSync(join(ROOT, 'hosted/wrangler.toml'), 'utf8');
@@ -121,7 +123,11 @@ beforeAll(async () => {
         accept: request.headers.get('accept'),
         ...(body === undefined ? {} : { body }),
       });
-      const answer = await github.fetch(request.url, {
+      const target =
+        customGitHub !== null && !new URL(request.url).pathname.startsWith('/app/')
+          ? customGitHub
+          : github.fetch;
+      const answer = await target(request.url, {
         method: request.method,
         headers: Object.fromEntries(request.headers),
         ...(body === undefined ? {} : { body }),
@@ -147,7 +153,7 @@ describe('the built Worker on the Workers runtime', () => {
     expect(status).toBe(200);
     expect(body).toEqual({
       status: 'ok',
-      checker: { name: 'dunstan', version: '0.1.30', digest: { sha256: built.digest } },
+      checker: { name: 'dunstan', version: '0.1.31', digest: { sha256: built.digest } },
       spec: '0.1.14',
     });
   });
@@ -366,5 +372,73 @@ describe('the built Worker on the Workers runtime', () => {
     await DB.prepare(setRetentionSql(INSTALLATION, 0)).run();
     await worker.scheduled({ cron: '17 3 * * *' });
     expect(await stored()).toEqual([]);
+  });
+
+  // DRAFT D.18: the built Worker validates review blocks (valid and invalid) in workerd using the
+  // precompiled validator — never Ajv runtime compilation — and every outbound read passes checkRoute.
+  it('validates and checks dunstan-review blocks on the Workers runtime without runtime compilation', async () => {
+    expect((await deliver('installation', installationPayload('created'))).status).toBe(202);
+    const key = await issueKey(DB);
+    const caseJson = JSON.parse(
+      readFileSync(join(ROOT, 'fixtures/review-blocks/03-one-review-commit/case.json'), 'utf8'),
+    ) as { report: string[]; scenario: Parameters<typeof fakeGitHub>[0] };
+    customGitHub = fakeGitHub(caseJson.scenario).fetch;
+    try {
+      outbound.length = 0;
+      const valid = await call('/v0.1/check', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          repository: REPO,
+          pullRequest: 7,
+          report: caseJson.report.join('\n'),
+        }),
+      });
+      expect(valid.status).toBe(200);
+      expect(valid.body.verdict).toBe('pass');
+      const record = parseStrictJson(valid.body.record as string) as {
+        predicateType: string;
+        predicate: { reviewChain?: { held: boolean; commits: number; declaredByReview: string[] } };
+      };
+      expect(record.predicateType).toBe('https://barglabs.ai/dunstan/record/v0.2-draft');
+      expect(record.predicate.reviewChain).toMatchObject({
+        held: true,
+        commits: 1,
+        declaredByReview: ['src/review.ts'],
+      });
+      expect(verifyRecord(record).problems).toEqual([]);
+      for (const r of outbound) {
+        expect(() => checkRoute(r.method, r.url, r.body, r.accept)).not.toThrow();
+      }
+
+      // An invalid review block must also validate cleanly in workerd without throwing on new Function,
+      // and must trigger zero review-commit or compare reads.
+      outbound.length = 0;
+      const invalidReport = [
+        '```dunstan-handback',
+        '{"dunstan":"0.1","headCommit":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1","filesChanged":["src/a.ts"]}',
+        '```',
+        '```dunstan-review',
+        '{"dunstanReview":"0.1","fromCommit":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1","headCommit":"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1","commits":[{"sha":"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1","pushedBy":"reviewer"}]}',
+        '```',
+      ].join('\n');
+      const invalid = await call('/v0.1/check', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${key}` },
+        body: JSON.stringify({ repository: REPO, pullRequest: 7, report: invalidReport }),
+      });
+      expect(invalid.status).toBe(200);
+      const invRecord = parseStrictJson(invalid.body.record as string) as {
+        predicate: { reviewChain?: { held: boolean; blocks: { status: string }[] } };
+      };
+      expect(invRecord.predicate.reviewChain?.held).toBe(false);
+      expect(invRecord.predicate.reviewChain?.blocks[0]?.status).toBe('invalid');
+      expect(verifyRecord(invRecord).problems).toEqual([]);
+      expect(outbound.some((r) => r.url.includes('/commits/') || r.url.includes('/compare/'))).toBe(
+        false,
+      );
+    } finally {
+      customGitHub = null;
+    }
   });
 });
