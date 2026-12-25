@@ -347,7 +347,7 @@ describe('dunstan send: one session, end to end against a server on loopback', (
         '',
         'verdict: pass',
         "The head commit came from this session and no commit it names is missing from the pull request; test counts and the report's prose were not checked.",
-        `record: https://app.darz.dev/records/${RECORD_ID} (sign in to open it), kept until 2027-03-24T10:00:00.000Z`,
+        `record: https://app.cejel.ai/records/${RECORD_ID} (sign in to open it), kept until 2027-03-24T10:00:00.000Z`,
         '',
         'claims: none (no handback block)',
         '',
@@ -938,6 +938,39 @@ describe('dunstan send: which sessions', () => {
     expect(h.requests).toEqual([]);
   });
 
+  it('names one folder and counts the others, when a session is found and when none is', async () => {
+    const f = fixture();
+    const { sha } = writeTestCommit(f);
+    pushed(f);
+    const own = join(f.projects, projectFolderName(f.repo.dir));
+    // A worktree outside the repository whose folder sorts before the repository's own.
+    const away = join(realpathSync(temp('0-sorts-before-the-repository-')), 'wt');
+    f.repo.git(['worktree', 'add', '-q', '-b', 'away', away, 'feature']);
+    for (const d of [away, join(f.repo.dir, 'src'), join(f.repo.dir, 'web')]) {
+      mkdirSync(join(f.projects, projectFolderName(d)));
+    }
+    const line = `  looked in: ${own}, and 3 more for its worktrees and subdirectories\n`;
+    const h = await service((r) => checked(r));
+    const found = await send(f, [], { gh: gh({ head: sha }).run, url: h.url });
+    expect(found.code).toBe(0);
+    expect(found.out).toContain(line);
+    expect(found.out.match(/looked in/g)).toHaveLength(1);
+
+    rmSync(join(own, 'session-one.jsonl'));
+    const none = await send(f, [], { gh: gh({ head: sha }).run, url: h.url });
+    expect(none.code).toBe(3);
+    expect(none.err).toContain(line);
+    expect(none.err.match(/looked in/g)).toHaveLength(1);
+  });
+
+  it('a repository the App does not cover: says how to add it', () => {
+    const line = HOSTED_ERROR_LINES.not_readable ?? '';
+    expect(line).toContain('https://github.com/apps/cejel-by-barg-labs/installations/new');
+    expect(line).toContain('add the repository under Repository access and save');
+    expect(line).toContain('then run npx -y dunstan send again');
+    expect(Object.values(HOSTED_ERROR_LINES).join('\n')).not.toMatch(/darz-by-barg-labs|darz\.dev/);
+  });
+
   it('does not list a folder for each worktree when none is found', async () => {
     const f = fixture();
     f.repo.write('x.ts', 'x\n');
@@ -1197,7 +1230,7 @@ describe('dunstan send: it stops, sends nothing and says the next step', () => {
     expect(r.code).toBe(3);
     expect(h.requests).toEqual([]);
     expect(r.err).toBe(
-      'dunstan send: DUNSTAN_KEY is not set: nothing was sent. Make a key at https://app.darz.dev (Keys), then run:\n  DUNSTAN_KEY=<your key> npx -y dunstan send\n',
+      'dunstan send: DUNSTAN_KEY is not set: nothing was sent. Make a key at https://app.cejel.ai (Keys), then run:\n  DUNSTAN_KEY=<your key> npx -y dunstan send\n',
     );
   });
 
