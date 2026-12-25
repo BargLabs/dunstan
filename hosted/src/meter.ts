@@ -8,8 +8,9 @@
 // one that merged in an earlier month gives its slot back.
 
 import type { DunstanRecord } from '../../src/record/build.js';
+import { showsWork } from '../../src/sessionlog/observed.js';
 import type { Database } from './env.js';
-import type { SignalSource } from './selection.js';
+import { SIGNAL_ORDER, type SignalSource } from './selection.js';
 
 export const FREE_MONTHLY_LIMIT = 20;
 // How long a work lease holds a slot for a check that has not finished. A check that takes longer
@@ -88,13 +89,12 @@ export async function ledgerRow(
 // claim row, or a verdict from session logs (DRAFT D.17.9) with at least one commit_produced or
 // file_written observed claim (the operator's ruling Q session-log-verdict-billable, 19 Dec 2026). A
 // record whose logs gave only command events checked nothing, as one with no block and no logs.
+// "Shows work" is showsWork, the function selection signal E reads too.
 export function recordCheckedClaim(record: DunstanRecord): boolean {
   const p = record.predicate;
   if (p.claims.length > 0) return true;
   if (p.sessionLogVerdict === undefined) return false;
-  return (p.observedClaims ?? []).some(
-    (c) => c.kind === 'commit_produced' || c.kind === 'file_written',
-  );
+  return showsWork(p.observedClaims ?? []);
 }
 
 // The sources this observation read take its values; a source it did not read keeps what an earlier
@@ -112,13 +112,7 @@ export function mergeSignals(
       return [];
     }
   };
-  const order: readonly SignalSource[] = [
-    'agent_account',
-    'tool_signature_body',
-    'tool_signature_commits',
-    'handback_block',
-    'customer_label',
-  ];
+  const order = SIGNAL_ORDER;
   const prevRead = new Set(parse(previous?.signals_read_json));
   const prevMatch = new Set(parse(previous?.signals_json));
   const nowRead = new Set(read);

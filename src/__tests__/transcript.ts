@@ -22,9 +22,11 @@ export interface ToolCall {
 export function transcript(
   sessionId: string,
   calls: readonly ToolCall[],
-  options: { prompt?: string; answer?: string; thinking?: string } = {},
+  // `cwd`: the working directory every line names, as Claude Code writes one on each line (`dunstan
+  // send` reads it). Absent: only the first line names one, `/somewhere`.
+  options: { prompt?: string; answer?: string; thinking?: string; cwd?: string } = {},
 ): string {
-  const lines: unknown[] = [];
+  const lines: Record<string, unknown>[] = [];
   let n = 0;
   const id = () => `${sessionId}-line-${++n}`;
   const first = calls[0]?.start ?? '2026-12-24T10:00:00Z';
@@ -33,7 +35,7 @@ export function transcript(
     sessionId,
     uuid: id(),
     timestamp: first,
-    cwd: '/somewhere',
+    cwd: options.cwd ?? '/somewhere',
     message: { role: 'user', content: [{ type: 'text', text: options.prompt ?? 'Fix src/a.ts' }] },
   });
   calls.forEach((call, i) => {
@@ -65,7 +67,9 @@ export function transcript(
       });
     }
   });
-  return `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`;
+  const cwd = options.cwd;
+  const written = cwd === undefined ? lines : lines.map((l) => ({ ...l, cwd }));
+  return `${written.map((l) => JSON.stringify(l)).join('\n')}\n`;
 }
 
 export interface TempRepo {

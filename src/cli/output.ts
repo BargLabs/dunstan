@@ -45,7 +45,17 @@ export interface CliIo {
   // The streams `dunstan mcp` speaks the protocol on; process stdin and stdout when absent.
   stdin?: Readable;
   stdout?: Writable;
+  // Tests only: stands in for the GitHub CLI, which `dunstan send` asks for the pull request.
+  gh?: GhRunner;
 }
+
+// What running `gh <args>` gave: its output, that it is not installed, or its exit code and stderr.
+export type GhResult =
+  | { status: 'ok'; stdout: string }
+  | { status: 'missing' }
+  | { status: 'failed'; exitCode: number; stderr: string };
+
+export type GhRunner = (args: string[], cwd: string) => GhResult;
 
 export const EXIT = { pass: 0, fail: 1, unverifiable: 2, error: 3 } as const;
 

@@ -565,6 +565,7 @@ function refused(transport: GuardedTransport): HttpError {
 
 // The pull request as selection and the meter see it. An `operator` installation (made before plans)
 // is not selected, and its check reads GitHub exactly as before: no read here, every source unread.
+// Signal E reads the request's session logs, already read by the extractor in parseCheckRequest.
 async function selectionOf(
   env: Env,
   opened: Opened,
@@ -583,7 +584,11 @@ async function selectionOf(
   if (read.ok) {
     return {
       facts: read.facts,
-      selection: selectPullRequest(read.facts, agentAccountsFor(env.AGENT_ACCOUNTS)),
+      selection: selectPullRequest(
+        read.facts,
+        agentAccountsFor(env.AGENT_ACCOUNTS),
+        request.sessionLogs?.entries,
+      ),
     };
   }
   const where = `${request.repository}#${request.pullRequest}`;

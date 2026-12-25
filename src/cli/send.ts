@@ -1,0 +1,734 @@
+// dunstan send [--pr <n>] [--from <transcript.jsonl>]... [--base <ref>] [--dry-run] [--save <dir>]
+// (issue #232): one line sends this repository's Claude Code sessions to the hosted check and prints
+// the verdict.
+//
+// Run in the repository, after the pull request is open. The repository is the one `origin` names;
+// the pull request is --pr, or the one the GitHub CLI (`gh pr view`) names for this branch, never a
+// guess; HEAD must be on the remote and, when gh can say, be the pull request's head. The sessions
+// are --from's files, or the transcripts Claude Code keeps for this repository (./send-sessions.ts),
+// each trimmed in memory by the converter `dunstan session-log` uses. What will be sent is printed
+// first; --dry-run stops there, sends nothing and needs no key. Then one request goes to the hosted
+// service over HTTPS, with the key from DUNSTAN_KEY (never a flag, which lands in shell history; never
+// printed), following no redirect, and the answer is printed: the verdict first, then what it means.
+//
+// The report sent is the pull request's description when gh can read it (it is already on GitHub,
+// and may carry a dunstan-handback block), or else one fixed sentence that claims nothing. Each log's
+// `uri` is `session-<session id>.json`: no path of this machine is sent. Nothing is written to disk
+// unless --save names a directory.
+//
+// Exit codes as `dunstan check`: 0 pass, 1 fail, 2 unverifiable, 3 a stop or an error. `skipped`
+// (the service checked nothing) exits 2 and says so: it is never a pass.
+
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { CHECKER_VERSION } from '../record/checker.js';
+import type { BranchCommit } from '../sessionlog/trim.js';
+import {
+  defaultBase,
+  git,
+  headCommit,
+  isPushed,
+  originRepository,
+  TemplateError,
+} from '../template/template.js';
+import { type CliIo, EXIT, type GhResult, type GhRunner, UsageError } from './output.js';
+import {
+  type Branch,
+  chooseSessions,
+  type Discovery,
+  type FoundSession,
+  findSessions,
+  type LeftOut,
+  projectFolderName,
+  SEND_LIMITS,
+  trimmed,
+} from './send-sessions.js';
+import { branchCommits } from './session-log.js';
+
+export const HOSTED_URL = 'https://dunstan.barglabs.ai/v0.1/check';
+export const FIXED_REPORT =
+  'Sent by dunstan send with session logs and no report of its own: this sentence claims nothing.';
+const KEYS = 'https://app.darz.dev';
+const APP = 'https://github.com/apps/darz-by-barg-labs';
+// The line a person can run as printed, whether or not dunstan is installed.
+const SEND = 'npx -y dunstan send';
+const UPDATE = 'npx -y dunstan@latest send';
+
+// One line per error code the service answers (hosted/src, docs/hosted.md "Errors"): what happened
+// and what to do next. Each says that nothing was checked.
+export const HOSTED_ERROR_LINES: Readonly<Record<string, string>> = {
+  bad_request: `the service found the request malformed: nothing was checked. This is a fault in dunstan send: update it (${UPDATE}); if it repeats, write to team@barglabs.ai with the output of ${SEND} --dry-run.`,
+  invalid_body: `the service could not read the request as UTF-8 JSON: nothing was checked. Update dunstan (${UPDATE}); if it repeats, write to team@barglabs.ai.`,
+  session_log_digest_mismatch: `the service found a session log whose bytes do not match their SHA-256, so it was changed on the way: nothing was checked. Run ${SEND} again; if it repeats, look for a proxy that rewrites requests.`,
+  session_log_unreadable: `the service's extractor could not read a session log: nothing was checked. Update dunstan (${UPDATE}), or leave that session out by naming the others with --from; if it repeats, write to team@barglabs.ai.`,
+  unauthorized: `the service did not accept the key in DUNSTAN_KEY: nothing was checked. Check that it is the whole key, or make another at ${KEYS} (Keys).`,
+  key_expired: `the key in DUNSTAN_KEY has expired: nothing was checked. Make another at ${KEYS} (Keys).`,
+  allowance_exhausted: `this month's Free checks are all taken: nothing was checked, and this is not a pass. Wait for a slot to free, or change the plan at ${KEYS}.`,
+  repository_required_on_free: `on Free and the trial a key works for one repository, and this key names none: nothing was checked. Make a key for this repository at ${KEYS} (Keys).`,
+  key_not_for_repository: `the key in DUNSTAN_KEY is for another repository: nothing was checked. Use this repository's key, or make one at ${KEYS} (Keys).`,
+  installation_unavailable: `the GitHub App installation cannot be used (suspended, or being removed): nothing was checked. Check the installation at ${APP}.`,
+  not_readable: `the GitHub App cannot read this repository or pull request: nothing was checked. Install it on the repository (${APP}), and check the pull request number.`,
+  not_found: `the service has no such address: nothing was checked. Update dunstan (${UPDATE}).`,
+  method_not_allowed: `the service refused the method: nothing was checked. Update dunstan (${UPDATE}).`,
+  pull_request_moved: `the pull request moved while it was checked: nothing was checked. Wait for pushes to finish, then run ${SEND} again.`,
+  check_in_progress: `another check holds this pull request or the last free slot: nothing was checked. Run ${SEND} again in a minute.`,
+  too_large:
+    'the request is over the size the service reads: nothing was checked. Send fewer sessions, naming them with --from.',
+  session_log_too_large:
+    'a session log is over the 4 MiB the service reads: nothing was checked. Leave that session out, naming the others with --from.',
+  internal: `the service failed: nothing was checked. Run ${SEND} again; if it repeats, write to team@barglabs.ai.`,
+  route_refused:
+    'the service refused a GitHub read it would have needed: nothing was checked. Write to team@barglabs.ai, naming the pull request.',
+  github_error: `GitHub did not answer the service: nothing was checked. Run ${SEND} again in a few minutes.`,
+  selection_unavailable: `GitHub did not answer the read the plan needs to decide whether to check this pull request: nothing was checked. Run ${SEND} again shortly.`,
+  meter_reconciliation_unavailable: `GitHub did not answer the read that frees the plan's slots: nothing was checked. Run ${SEND} again shortly.`,
+  check_lease_lost: `the check outlasted its slot: nothing was checked. Run ${SEND} again.`,
+};
+const UNKNOWN_ERROR = `the service refused the request: nothing was checked. If it repeats, update dunstan (${UPDATE}) or write to team@barglabs.ai.`;
+
+const SKIPPED: Readonly<Record<string, string>> = {
+  no_selection_signal:
+    "the pull request shows none of the signs the service checks for (an agent account, a coding tool's line or a dunstan-handback block in its description, or the label darz:check), and the session logs sent named no commit and no written file. Add the label darz:check to check it.",
+  excluded:
+    'the pull request carries the label do not check, so the service made no record and counted nothing.',
+};
+
+const WHAT_LEAVES = `what leaves this machine: the repository and pull request named above, the report, and each session log listed: its session id, the harness and model names, each tool event's name, id and time, each written path inside the repository, each command's class and the commits git confirms it made. No prompt, answer, thinking, file content, tool output, command text or path outside the repository is in it. ${SEND} --dry-run shows this and sends nothing.`;
+
+type Verdict = 'pass' | 'fail' | 'unverifiable';
+const VERDICTS: readonly string[] = ['pass', 'fail', 'unverifiable'];
+
+function verdictSentence(verdict: Verdict, fromLogs: boolean, sessions: number): string {
+  const one = sessions === 1;
+  if (fromLogs) {
+    if (verdict === 'pass') {
+      return one
+        ? "The head commit came from this session and no commit it names is missing from the pull request; test counts and the report's prose were not checked."
+        : "The head commit came from one of these sessions and no commit they name is missing from the pull request; test counts and the report's prose were not checked.";
+    }
+    if (verdict === 'fail') {
+      return `A commit ${one ? 'this session names' : 'these sessions name'} is not in the pull request: it was amended, rebased away or not pushed. Push it, or send the session that made the head.`;
+    }
+    return `The pull request's head is not among the commits ${one ? 'this session names' : 'these sessions name'}, so the logs cannot settle it: a commit made by hand, outside the session, reads this way. Nothing failed, but this is not a pass.`;
+  }
+  if (verdict === 'pass') {
+    return "Every claim of the dunstan-handback block in the pull request's description agrees with the record; the session logs were read beside it and do not change the verdict.";
+  }
+  if (verdict === 'fail') {
+    return "The record contradicts at least one claim of the dunstan-handback block in the pull request's description; the claims below show which.";
+  }
+  return "The record cannot settle at least one claim of the dunstan-handback block in the pull request's description; the claims below show which. Nothing failed, but this is not a pass.";
+}
+
+// Text from the service, printed only after every character outside printable ASCII is replaced.
+const printable = (text: string) => text.replace(/[^\x20-\x7e]/g, '?');
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const PLAIN_NAME = /^[A-Za-z0-9._-]{1,200}$/;
+const plainName = (n: unknown): n is string =>
+  typeof n === 'string' && PLAIN_NAME.test(n) && n !== '.' && n !== '..';
+
+function defaultGh(env: CliIo['env']): GhRunner {
+  // gh is given the environment without the key: it has no use for it.
+  const { DUNSTAN_KEY: _key, ...rest } = env;
+  return (args, cwd) => {
+    try {
+      const stdout = execFileSync('gh', args, {
+        cwd,
+        env: rest as NodeJS.ProcessEnv,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      return { status: 'ok', stdout };
+    } catch (e) {
+      const err = e as NodeJS.ErrnoException & { status?: number | null; stderr?: string };
+      if (err.code === 'ENOENT') return { status: 'missing' };
+      return {
+        status: 'failed',
+        exitCode: typeof err.status === 'number' ? err.status : -1,
+        stderr: String(err.stderr ?? ''),
+      };
+    }
+  };
+}
+
+// The address requests go to: the hosted service, or for tests a loopback address only.
+function endpoint(env: CliIo['env']): string | null {
+  const override = env.DUNSTAN_HOSTED_URL;
+  if (override === undefined || override === '') return HOSTED_URL;
+  let url: URL;
+  try {
+    url = new URL(override);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username !== '' || url.password !== '') return null;
+  const host = url.hostname;
+  const loopback = host === 'localhost' || host === '[::1]' || /^127(\.[0-9]{1,3}){3}$/.test(host);
+  return loopback ? url.href : null;
+}
+
+interface PullView {
+  number: number;
+  repository: string;
+  head: string;
+  body: string;
+  // The merge commit of a merged pull request, or null.
+  mergedAs: string | null;
+}
+
+function pullView(result: GhResult): PullView | null {
+  if (result.status !== 'ok') return null;
+  try {
+    const v = JSON.parse(result.stdout) as Record<string, unknown>;
+    const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([0-9]+)$/.exec(String(v.url));
+    if (m === null || typeof v.number !== 'number' || String(v.number) !== m[2]) return null;
+    if (typeof v.headRefOid !== 'string' || !/^[0-9a-f]{40}$/.test(v.headRefOid)) return null;
+    const body = typeof v.body === 'string' ? v.body : '';
+    const merge = (v.mergeCommit as { oid?: unknown } | null | undefined)?.oid;
+    const mergedAs =
+      v.state === 'MERGED' && typeof merge === 'string' && /^[0-9a-f]{40}$/.test(merge)
+        ? merge
+        : null;
+    return { number: v.number, repository: m[1] as string, head: v.headRefOid, body, mergedAs };
+  } catch {
+    return null;
+  }
+}
+
+const signedOut = (r: GhResult) =>
+  r.status === 'failed' &&
+  (r.exitCode === 4 || /gh auth login|not logged in|authentication/i.test(r.stderr));
+
+function realpathOr(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+// The repository's top level and its worktrees, as given and as the file system resolves them,
+// longest first: a path in a worktree kept inside the repository (.claude/worktrees/one) belongs to
+// that worktree, and the first root that holds a path is the one it is made relative to.
+function repositoryRoots(toplevel: string): string[] {
+  const list = git(toplevel, ['worktree', 'list', '--porcelain']);
+  const worktrees = list.ok
+    ? list.stdout
+        .split('\n')
+        .filter((l) => l.startsWith('worktree '))
+        .map((l) => l.slice('worktree '.length))
+    : [];
+  return [...new Set([toplevel, ...worktrees].flatMap((p) => [resolve(p), realpathOr(p)]))].sort(
+    (a, b) => b.length - a.length,
+  );
+}
+
+// What `trimmed` weighs a session against: the commits, when the branch starts and what it changes.
+function branchOf(toplevel: string, base: string, commits: readonly BranchCommit[]): Branch {
+  const start = git(toplevel, ['merge-base', base, 'HEAD']).stdout.trim();
+  const time = git(toplevel, ['show', '-s', '--no-show-signature', '--format=%ct', start]);
+  const files = git(toplevel, ['diff', '--name-only', '--no-renames', '-z', start, 'HEAD']);
+  if (start === '' || !time.ok || !/^[0-9]+$/.test(time.stdout.trim()) || !files.ok) {
+    throw new TemplateError(`git cannot say what the branch changes since ${base}`);
+  }
+  return {
+    commits,
+    startTime: Number(time.stdout.trim()),
+    files: new Set(files.stdout.split('\0').filter((p) => p !== '')),
+    isGone: (dir) => {
+      const rel = relative(toplevel, dir);
+      const inTree = (commit: string) => git(toplevel, ['cat-file', '-e', `${commit}:${rel}`]).ok;
+      return !existsSync(dir) && !inTree(start) && !inTree('HEAD');
+    },
+  };
+}
+
+// The working directories a transcript named with --from gives.
+function workingDirectories(text: string): string[] {
+  const found = new Set<string>();
+  for (const line of text.split('\n')) {
+    try {
+      const cwd = (JSON.parse(line) as { cwd?: unknown } | null)?.cwd;
+      if (typeof cwd === 'string') found.add(cwd);
+    } catch {
+      // An empty or broken line: the converter says so.
+    }
+  }
+  return [...found];
+}
+
+function sentBecause(s: FoundSession, viaFrom: boolean): string {
+  const commits = s.result.commits.length;
+  const because =
+    commits > 0
+      ? `git confirms it made ${plural(commits, 'commit')} on the branch`
+      : s.branchWrites > 0
+        ? `it wrote ${plural(s.branchWrites, 'file')} this branch changes, before the branch's last commit`
+        : 'git confirms no commit it made on the branch, and it wrote no file this branch changes before its last commit';
+  return viaFrom ? `named with --from; ${because}` : because;
+}
+
+function sessionLines(s: FoundSession, viaFrom: boolean): string[] {
+  const classes = s.commandsByClass.map(([c, n]) => `${c} ${n}`).join(', ');
+  const commands =
+    s.result.commands === 0 ? 'commands: 0' : `commands: ${s.result.commands} (${classes})`;
+  return [
+    `session ${printable(s.sessionId)}`,
+    `  sent because: ${sentBecause(s, viaFrom)}`,
+    `  writes: ${s.repoWrites} inside the repository; ${commands}, kept by class, never by text`,
+    ...(s.goneFolder === null
+      ? []
+      : [`  worked in ${printable(s.goneFolder)}, which is gone; its paths are read from there`]),
+    `  paths outside the repository, dropped: ${s.result.droppedPaths}`,
+    `  commits named: ${s.result.commits.length}`,
+    ...s.result.commits.map((c) => `    ${c}`),
+    `  size: ${s.log.length} bytes`,
+  ];
+}
+
+function discoveryNotes(d: Discovery): string[] {
+  const notes: string[] = [];
+  if (d.otherProject > 0) {
+    notes.push(
+      d.otherProject === 1
+        ? 'left out: 1 transcript under a matching folder starts in a working directory outside this repository; it was read no further'
+        : `left out: ${d.otherProject} transcripts under a matching folder start in a working directory outside this repository; they were read no further`,
+    );
+  }
+  if (d.noWorkingDirectory > 0) {
+    notes.push(
+      `left out: ${plural(d.noWorkingDirectory, 'transcript')} under a matching folder ${d.noWorkingDirectory === 1 ? 'names' : 'name'} no working directory, so ${d.noWorkingDirectory === 1 ? 'it is' : 'they are'} not known to be this repository's`,
+    );
+  }
+  if (d.neither > 0) {
+    notes.push(
+      `left out: ${plural(d.neither, 'transcript')} of this repository made no commit on the branch and wrote no file it changes before its last commit`,
+    );
+  }
+  if (d.unreadable > 0) {
+    notes.push(
+      `left out: ${plural(d.unreadable, 'transcript')} could not be read as a Claude Code transcript`,
+    );
+  }
+  if (d.notRead > 0) {
+    notes.push(
+      `not read: ${plural(d.notRead, 'sub-agent file')} (agent-*.jsonl); only session transcripts are sent`,
+    );
+  }
+  return notes;
+}
+
+const leftOutLine = (l: LeftOut) => `left out: session ${printable(l.sessionId)} (${l.why})`;
+
+function causeCode(e: unknown): string {
+  const cause = (e as { cause?: { code?: unknown; errors?: { code?: unknown }[] } }).cause;
+  const code = cause?.code ?? cause?.errors?.[0]?.code;
+  return typeof code === 'string' && /^[A-Z_]{1,40}$/.test(code) ? code : 'NETWORK_ERROR';
+}
+
+export async function send(args: string[], io: CliIo): Promise<number> {
+  const { values } = parseArgs({
+    args,
+    strict: true,
+    allowPositionals: false,
+    options: {
+      pr: { type: 'string' },
+      from: { type: 'string', multiple: true },
+      base: { type: 'string' },
+      'dry-run': { type: 'boolean' },
+      save: { type: 'string' },
+    },
+  });
+  const dryRun = values['dry-run'] === true;
+  const out = (lines: string[]) => io.out(`${lines.join('\n')}\n`);
+  const stop = (text: string) => {
+    io.err(`dunstan send: ${text}\n`);
+    return EXIT.error;
+  };
+  const command = (extra: string[]) => [SEND, ...args, ...extra].join(' ');
+  if (values.pr !== undefined && !/^[1-9][0-9]{0,9}$/.test(values.pr)) {
+    throw new UsageError('--pr takes the pull request number');
+  }
+  const from = values.from ?? [];
+  if (from.length > SEND_LIMITS.logs) {
+    throw new UsageError(
+      `--from is given at most ${SEND_LIMITS.logs} times: the service reads at most ${SEND_LIMITS.logs} session logs`,
+    );
+  }
+
+  const url = endpoint(io.env);
+  if (url === null) {
+    return stop(
+      'DUNSTAN_HOSTED_URL may name only a loopback address (tests): nothing was sent. Unset it to send to the hosted service.',
+    );
+  }
+  const key = io.env.DUNSTAN_KEY;
+  if (!dryRun && (key === undefined || key === '')) {
+    return stop(
+      `DUNSTAN_KEY is not set: nothing was sent. Make a key at ${KEYS} (Keys), then run:\n  DUNSTAN_KEY=<your key> ${command([])}`,
+    );
+  }
+
+  // The repository, HEAD, and the pull request.
+  const cwd = io.cwd ?? process.cwd();
+  const top = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (!top.ok) {
+    return stop(`not in a git repository: run ${SEND} in the pull request's repository.`);
+  }
+  const toplevel = top.stdout.trim();
+  const repository = originRepository(toplevel, 'cli');
+  const head = headCommit(toplevel);
+  if (!isPushed(toplevel, head)) {
+    return stop(
+      `HEAD ${head} is not on the remote: nothing was sent. Push the branch (git push), then run ${SEND} again.`,
+    );
+  }
+  const gh = io.gh ?? defaultGh(io.env);
+  const fields = ['--json', 'number,url,headRefOid,body,state,mergeCommit'];
+  const given = values.pr === undefined ? undefined : Number(values.pr);
+  const asked =
+    given === undefined
+      ? gh(['pr', 'view', ...fields], toplevel)
+      : gh(['pr', 'view', String(given), '--repo', repository, ...fields], toplevel);
+  const fill = `  ${command(['--pr', '<number>'])}`;
+  let view = pullView(asked);
+  if (given === undefined) {
+    if (asked.status === 'missing') {
+      return stop(
+        `the GitHub CLI (gh) is not installed, so the pull request is not known: nothing was sent. Name it:\n${fill}`,
+      );
+    }
+    if (signedOut(asked)) {
+      return stop(
+        `the GitHub CLI (gh) is not signed in, so the pull request is not known: nothing was sent. Sign in (gh auth login), or name it:\n${fill}`,
+      );
+    }
+    if (asked.status === 'failed' && /no (open )?pull requests? found/i.test(asked.stderr)) {
+      return stop(
+        `gh finds no pull request for this branch: nothing was sent. Open one (gh pr create), or name it:\n${fill}`,
+      );
+    }
+    if (view === null) {
+      return stop(
+        `gh could not name the pull request for this branch: nothing was sent. Name it:\n${fill}`,
+      );
+    }
+    if (view.repository.toLowerCase() !== repository.toLowerCase()) {
+      return stop(
+        `gh names pull request #${view.number} of ${printable(view.repository)}, but origin is ${repository}: nothing was sent. Name the pull request of ${repository}:\n${fill}`,
+      );
+    }
+  } else if (
+    view !== null &&
+    (view.number !== given || view.repository.toLowerCase() !== repository.toLowerCase())
+  ) {
+    view = null;
+  }
+  const number = given ?? (view as PullView).number;
+  if (view !== null && view.head !== head) {
+    return stop(
+      `HEAD here is ${head}, but pull request #${number}'s head on GitHub is ${view.head}: nothing was sent. Push this branch, or check out ${view.head}, then run ${SEND} again.`,
+    );
+  }
+
+  // The commits of the branch, and the sessions.
+  let base = values.base ?? defaultBase(toplevel, 'cli');
+  let commits = branchCommits(toplevel, base);
+  // Merged with a merge commit, the branch's commits are on the base already: count them from the
+  // base as it was, the merge commit's first parent. A squash or a rebase leaves them off the base.
+  let merged = '';
+  if (
+    commits.length === 0 &&
+    values.base === undefined &&
+    view !== null &&
+    view.mergedAs !== null
+  ) {
+    const before = `${view.mergedAs}^1`;
+    if (!git(toplevel, ['cat-file', '-e', `${before}^{commit}`]).ok) {
+      return stop(
+        `pull request #${number} is merged, and its merge commit ${view.mergedAs} is not here: nothing was sent. Run git fetch origin, then run ${SEND} again.`,
+      );
+    }
+    merged = `, before pull request #${number} was merged`;
+    base = before;
+    commits = branchCommits(toplevel, base);
+  }
+  if (commits.length === 0 && view === null) {
+    return stop(
+      `the branch has no commit since ${base}: nothing was sent. If the pull request is merged, name the base as it was before the merge:\n  ${command(['--base', "'<merge commit>^1'"])}\nIf not, commit and push, then run ${SEND} again.`,
+    );
+  }
+  if (commits.length === 0) {
+    return stop(
+      `the branch has no commit since ${base}: nothing was sent. Commit and push, then run ${SEND} again.`,
+    );
+  }
+  const branch = branchOf(toplevel, base, commits);
+  const roots = repositoryRoots(toplevel);
+  const header = [
+    `dunstan send: ${repository} pull request #${number} (${given === undefined ? 'gh names it for this branch' : '--pr names it'})`,
+    `  head: ${head}, on the remote`,
+    `  base: ${base}${merged}; ${plural(commits.length, 'commit')} on the branch`,
+  ];
+  let candidates: FoundSession[] = [];
+  let notes: string[] = [];
+  const viaFrom = from.length > 0;
+  if (viaFrom) {
+    const seen = new Set<string>();
+    for (const file of from) {
+      let text: string;
+      try {
+        text = readFileSync(file, 'utf8');
+      } catch {
+        throw new UsageError(`--from ${file}: cannot be read`);
+      }
+      let s: FoundSession | null;
+      try {
+        s = trimmed(text, roots, branch, workingDirectories(text));
+      } catch (e) {
+        throw new UsageError(`--from ${file}: ${(e as Error).message}`);
+      }
+      if (s === null) {
+        throw new UsageError(`--from ${file}: names no sessionId; is it a Claude Code transcript?`);
+      }
+      if (seen.has(s.uri)) continue;
+      seen.add(s.uri);
+      candidates.push({ ...s, reason: s.reason === 'commits' ? 'commits' : 'from' });
+    }
+  } else {
+    const configDir = io.env.CLAUDE_CONFIG_DIR || join(io.env.HOME || homedir(), '.claude');
+    const projectsDir = join(configDir, 'projects');
+    const found = findSessions({ projectsDir, roots, branch });
+    candidates = found.sessions;
+    notes = discoveryNotes(found);
+    header.push(...found.folders.map((f) => `  looked in: ${f}`));
+    if (candidates.length === 0) {
+      const folder = join(projectsDir, projectFolderName(toplevel));
+      return stop(
+        [
+          'no Claude Code session of this repository made a commit on the branch, or wrote a file it changes before its last commit: nothing was sent.',
+          ...found.folders.map((f) => `  looked in: ${f}`),
+          ...(found.folders.length > 0 && found.missing.length > 1
+            ? [`  no folder for ${found.missing.length} of this repository's worktrees`]
+            : found.missing.length > 1
+              ? [
+                  `  looked in: ${folder} (there is no such folder), and found none for its ${found.missing.length - 1} other worktrees`,
+                ]
+              : found.missing.map((f) => `  looked in: ${f} (there is no such folder)`)),
+          ...notes.map((n) => `  ${n}`),
+          '  name a transcript:',
+          `  ${SEND} --from ${folder}/<session>.jsonl`,
+        ].join('\n'),
+      );
+    }
+  }
+
+  // The report, and the request.
+  let report = FIXED_REPORT;
+  let reportLine: string;
+  if (view !== null && view.body.trim() !== '') {
+    report = view.body;
+    reportLine = `report: the pull request's description, read with gh (${Buffer.byteLength(report)} bytes)`;
+  } else {
+    const why =
+      view !== null
+        ? "gh read the pull request's description, and it is empty"
+        : asked.status === 'missing'
+          ? 'gh is not installed, so the description was not read'
+          : signedOut(asked)
+            ? 'gh is not signed in, so the description was not read'
+            : 'gh could not read the pull request, so the description was not read';
+    reportLine = `report: a fixed sentence that claims nothing (${why})`;
+  }
+  const requestOf = (chosen: readonly FoundSession[]) =>
+    JSON.stringify({
+      repository,
+      pullRequest: number,
+      report,
+      reportSource: 'dunstan send',
+      sessionLogs: chosen.map((c) => ({
+        uri: c.uri,
+        sha256: createHash('sha256').update(c.log).digest('hex'),
+        bytes: Buffer.from(c.log).toString('base64'),
+      })),
+    });
+  const { chosen, leftOut } = chooseSessions(candidates, (c) => Buffer.byteLength(requestOf(c)));
+  if (chosen.length === 0) {
+    return stop(
+      [
+        'no session could be sent: nothing was sent.',
+        ...leftOut.map((l) => `  ${leftOutLine(l)}`),
+      ].join('\n'),
+    );
+  }
+  const request = requestOf(chosen);
+  const requestBytes = Buffer.byteLength(request);
+  out([
+    ...header,
+    ...chosen.flatMap((s) => sessionLines(s, viaFrom)),
+    ...notes,
+    ...leftOut.map(leftOutLine),
+    reportLine,
+    WHAT_LEAVES,
+  ]);
+
+  const saveDir = values.save;
+  const saved: string[] = [];
+  const save = (name: string, data: string | Uint8Array) => {
+    if (saveDir === undefined) return;
+    const path = join(saveDir, name);
+    writeFileSync(path, data);
+    saved.push(path);
+  };
+  const saveLogs = (names: readonly string[]) => {
+    chosen.forEach((s, i) => {
+      save(names[i] ?? s.uri, s.log);
+    });
+  };
+  if (saveDir !== undefined) mkdirSync(saveDir, { recursive: true });
+
+  const logs = plural(chosen.length, 'session log');
+  if (dryRun) {
+    saveLogs(chosen.map((s) => s.uri));
+    out([
+      `dry run: ${logs}, ${requestBytes} bytes, would go to ${url}; nothing was sent.`,
+      ...saved.map((p) => `saved: ${p}`),
+    ]);
+    return 0;
+  }
+  out([`sending ${logs}, ${requestBytes} bytes, to ${url}`]);
+
+  let response: Response;
+  try {
+    response = await (io.fetch ?? fetch)(url, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${key}`,
+        'content-type': 'application/json',
+        'user-agent': `dunstan/${CHECKER_VERSION} send`,
+      },
+      body: request,
+      redirect: 'manual',
+    });
+  } catch (e) {
+    return stop(
+      `the service at ${new URL(url).origin} could not be reached (${causeCode(e)}): nothing was checked. Check your connection, then run ${SEND} again.`,
+    );
+  }
+  if (response.status >= 300 && response.status < 400) {
+    return stop(
+      `the service answered with a redirect (${response.status}), which dunstan send does not follow: nothing was checked. Run ${SEND} again later; if it repeats, write to team@barglabs.ai.`,
+    );
+  }
+  let answer: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(await response.text()) as unknown;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+    answer = parsed as Record<string, unknown>;
+  } catch {
+    return stop(
+      `the service answered HTTP ${response.status} with nothing dunstan send can read: nothing was checked. Run ${SEND} again; if it repeats, write to team@barglabs.ai.`,
+    );
+  }
+
+  const error = answer.error as Record<string, unknown> | undefined;
+  if (!response.ok || (error !== undefined && error !== null)) {
+    const raw = typeof error?.code === 'string' ? error.code : '';
+    const code = /^[a-z_]{1,64}$/.test(raw) ? raw : 'unknown';
+    let line = HOSTED_ERROR_LINES[code] ?? UNKNOWN_ERROR;
+    const counts = ['used', 'held', 'limit'].map((k) => error?.[k]);
+    const plan = error?.plan;
+    const month = error?.billingMonth;
+    if (
+      code === 'allowance_exhausted' &&
+      counts.every((n) => Number.isInteger(n)) &&
+      typeof plan === 'string' &&
+      /^[a-z]{1,20}$/.test(plan) &&
+      typeof month === 'string' &&
+      /^[0-9]{4}-[0-9]{2}$/.test(month)
+    ) {
+      const [used, held, limit] = counts;
+      line += ` ${plan[0]?.toUpperCase()}${plan.slice(1)} plan, ${month}: ${used} merged and ${held} held of ${limit}.`;
+    }
+    saveLogs(chosen.map((s) => s.uri));
+    io.err(`dunstan send: ${line} (HTTP ${response.status}, ${code})\n`);
+    if (saved.length > 0) out(saved.map((p) => `saved: ${p}`));
+    return EXIT.error;
+  }
+
+  if (answer.status === 'skipped') {
+    const reason = typeof answer.reason === 'string' ? answer.reason : '';
+    const words = SKIPPED[reason] ?? `the service gave the reason ${printable(reason)}.`;
+    saveLogs(chosen.map((s) => s.uri));
+    out(['', `skipped: nothing was checked. ${words}`, ...saved.map((p) => `saved: ${p}`)]);
+    return EXIT.unverifiable;
+  }
+
+  const verdict = answer.verdict;
+  if (answer.status !== 'checked' || typeof verdict !== 'string' || !VERDICTS.includes(verdict)) {
+    return stop(
+      `the service answered HTTP ${response.status} with nothing dunstan send can read: nothing was checked. Run ${SEND} again; if it repeats, write to team@barglabs.ai.`,
+    );
+  }
+  let fromLogs = false;
+  try {
+    const record = JSON.parse(String(answer.record)) as { predicate?: Record<string, unknown> };
+    fromLogs = record.predicate?.sessionLogVerdict !== undefined;
+  } catch {
+    // Not a record dunstan send can read: the block's wording is used.
+  }
+  const id = typeof answer.id === 'string' && /^[0-9a-f]{64}$/.test(answer.id) ? answer.id : null;
+  const expires = typeof answer.expiresAt === 'string' ? printable(answer.expiresAt) : '?';
+  const recordLine =
+    id === null
+      ? `record: none kept by the service (your retention is 0)${saveDir === undefined ? '; run with --save <dir> to keep it' : ''}`
+      : `record: ${KEYS}/records/${id} (sign in to open it), kept until ${expires}`;
+  const table =
+    typeof answer.claimsTable === 'string'
+      ? answer.claimsTable.replace(/[^\x20-\x7e\n]/g, '?')
+      : '';
+  const lines = [
+    '',
+    `verdict: ${verdict}`,
+    verdictSentence(verdict as Verdict, fromLogs, chosen.length),
+    recordLine,
+  ];
+  if (table.trim() !== '') lines.push('', table.replace(/\n$/, ''));
+
+  const problems: string[] = [];
+  if (saveDir !== undefined) {
+    const rerun = (answer.rerun ?? {}) as Record<string, unknown>;
+    const names = Array.isArray(rerun.sessionLogs) ? rerun.sessionLogs : [];
+    const logNames =
+      names.length === chosen.length && names.every(plainName)
+        ? (names as string[])
+        : chosen.map((s) => s.uri);
+    saveLogs(logNames);
+    if (plainName(rerun.file) && typeof answer.record === 'string') {
+      save(rerun.file, answer.record);
+      if (typeof answer.signature === 'string') save(`${rerun.file}.sig`, answer.signature);
+      if (typeof rerun.offline === 'string') {
+        lines.push(
+          ...saved.map((p) => `saved: ${p}`),
+          `offline: ${printable(rerun.offline)} (in ${saveDir})`,
+        );
+      } else {
+        lines.push(...saved.map((p) => `saved: ${p}`));
+      }
+    } else {
+      lines.push(...saved.map((p) => `saved: ${p}`));
+      problems.push(
+        `not saved: the answer names the record ${printable(String(rerun.file))}, which is not a plain file name`,
+      );
+    }
+  }
+  out(lines);
+  for (const p of problems) io.err(`dunstan send: ${p}\n`);
+  return EXIT[verdict as Verdict];
+}

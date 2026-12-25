@@ -1,5 +1,17 @@
 # Declare before done
 
+To check a pull request from the Claude Code session that made it, with no block at all, run this in
+the repository once the pull request is open and pushed:
+
+```sh
+DUNSTAN_KEY=... npx -y dunstan send
+```
+
+It trims each session on your machine and sends no prompt, answer, file content, tool output,
+command text or path outside the repository; `dunstan send --dry-run` shows exactly what would go
+and sends nothing. See [Check a pull request from your agent's log](#check-a-pull-request-from-your-agents-log).
+The rest of this page is the longer way, which the verdict can hold to more: a declared block.
+
 Dunstan checks what a handback block declares, exactly, against the repository's record. It does
 not check prose. A claim made only in a sentence ("all tests pass", "also fixed docs/usage.md") is
 never held to the record.
@@ -210,8 +222,22 @@ only a suggestion: the gate checks the block, and the prose remains the author's
 ## Check a pull request from your agent's log
 
 DRAFT 0.2.0 (spec D.17.10). With no handback block, a Claude Code session's own transcript can
-still be checked. Convert it on the machine the agent ran on, in the repository's checkout, then
-give the log it writes to `dunstan check`:
+still be checked. The one line, on the machine the agent ran on, in the repository, after the pull
+request is pushed:
+
+```sh
+DUNSTAN_KEY=... npx -y dunstan send
+```
+
+It finds the pull request (with `gh`, or `--pr <n>`). It sends the sessions Claude Code kept for
+this repository that made a commit on the branch or wrote a file it changes, or the `--from
+<transcript.jsonl>` files you name. Each is trimmed in memory, as below. It prints what will be
+sent, then posts one request to the hosted check and prints the verdict. `--dry-run` stops after
+printing and needs no key. The key is read from `DUNSTAN_KEY` only and is never printed. Which
+sessions, the limits, each answer and its exit code: [`hosted.md`](hosted.md#sending-a-claude-code-session).
+
+The longer way, with no hosted service: convert the transcript yourself, then give the log it
+writes to `dunstan check`:
 
 ```sh
 dunstan session-log --from ~/.claude/projects/<project>/<session>.jsonl --out session.json

@@ -28,7 +28,7 @@ jobs:
   handback:
     runs-on: ubuntu-latest
     steps:
-      - uses: BargLabs/dunstan@v0.1.31 # pin the full commit SHA in production
+      - uses: BargLabs/dunstan@v0.1.32 # pin the full commit SHA in production
         with:
           report-source: pr-body
 ```
@@ -68,7 +68,7 @@ report a pull request's handback before it says done ([`plugins/dunstan/`](plugi
 /plugin install dunstan@barglabs
 ```
 
-The plugin runs the MCP server with `npx -y dunstan@0.1.31 mcp`, the `dunstan` npm package at that
+The plugin runs the MCP server with `npx -y dunstan@0.1.32 mcp`, the `dunstan` npm package at that
 exact version: one self-contained file, no dependencies.
 
 **The token.** When you enable the plugin, Claude Code asks for an optional GitHub token and keeps it
@@ -312,6 +312,10 @@ offline for the same verdict. Records are kept 90 days by default, report text n
 and kept, the Contents: read caveat and the API: [`docs/hosted.md`](docs/hosted.md). The Worker is in
 `hosted/`; provisioning and deploys are the operator's
 ([`docs/runbooks/hosted-provisioning.md`](docs/runbooks/hosted-provisioning.md)).
+
+One line sends a Claude Code session from your repository, once the pull request is pushed:
+`DUNSTAN_KEY=... npx -y dunstan send`. It trims each session on your machine (no prompt, file
+content, command text or outside path leaves it); `--dry-run` shows exactly what would go.
 
 ## Retrieval for reader claims (DRAFT)
 
