@@ -32,7 +32,7 @@ terms: <https://www.barglabs.ai/terms/dunstan-hosted>.
 ## Getting a key
 
 There is no self-serve sign-up yet. Install the App on the account that owns the repository
-(<https://github.com/apps/darz-by-barg-labs>), then email team@barglabs.ai with the subject
+(<https://github.com/apps/cejel-by-barg-labs>), then email team@barglabs.ai with the subject
 "Dunstan hosted key", naming that account. Barg Labs issues one key per installation; it is shown to
 you once and stored only as its SHA-256. The base URL comes with the key.
 
@@ -435,12 +435,12 @@ DUNSTAN_KEY=... npx -y dunstan send
   nothing is written to disk.
 - **The key** is read from `DUNSTAN_KEY` only. There is no flag, because a flag lands in shell
   history. The key is never printed, not in part and not in an error. Without it, `dunstan send`
-  says where to make one (<https://app.darz.dev>, Keys) and stops. Requests go to
+  says where to make one (<https://app.cejel.ai>, Keys) and stops. Requests go to
   `https://dunstan.barglabs.ai/v0.1/check` and follow no redirect.
 - **The answer.** The verdict comes first, then one sentence for what it means here. For `pass`
   from logs with no block, that sentence says the head commit came from the session, that no
   commit it names is missing, and that test counts and the report's prose were not checked. Then
-  comes the record's address on app.darz.dev, which opens for a person signed in with access to the
+  comes the record's address on app.cejel.ai, which opens for a person signed in with access to the
   installation, and its expiry. `skipped` is printed as its own outcome, says that nothing
   was checked and why, and exits 2. Each error code above gets one line saying what to do next.
   Exit codes are those of `dunstan check`: 0 pass, 1 fail, 2 unverifiable, and 3 for a stop or an
