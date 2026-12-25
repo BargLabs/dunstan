@@ -10599,7 +10599,7 @@ async function readEvidence(client, input2) {
 // src/record/checker.ts
 import { readFileSync } from "node:fs";
 var CHECKER_NAME = "dunstan";
-var CHECKER_VERSION = "0.1.31";
+var CHECKER_VERSION = "0.1.32";
 function checkerIdentity(artifact) {
   return {
     name: CHECKER_NAME,
@@ -13346,57 +13346,58 @@ function commandRun(event) {
     event.class === "unclassified" ? "command_unclassified" : "command_local_only"
   );
 }
-function observedClaims(evidence) {
+function pendingClaims(entries) {
   const out = [];
-  const push = (claim, decided2) => {
-    out.push(
-      decided2.verdict === "pass" ? { ...claim, verdict: "pass" } : { ...claim, verdict: decided2.verdict, reason: decided2.reason }
-    );
-  };
-  (evidence.sessionLogs ?? []).forEach((log, i) => {
+  entries.forEach((log, i) => {
     const { sessionId } = log;
     log.events.forEach((event, j) => {
       const at = `/sessionLogs/${i}/events/${j}`;
       if (event.paths !== void 0) {
         event.paths.forEach((p, k) => {
-          push(
-            {
+          out.push({
+            claim: {
               id: `file_written:${at}/paths/${k}`,
               kind: "file_written",
               sessionId,
               eventId: event.eventId,
               value: p.repoPath
             },
-            fileWritten(event, p.repoPath, evidence)
-          );
+            decide: (evidence) => fileWritten(event, p.repoPath, evidence)
+          });
         });
       } else if (event.class !== void 0) {
-        push(
-          {
+        out.push({
+          claim: {
             id: `command_run:${at}`,
             kind: "command_run",
             sessionId,
             eventId: event.eventId,
             value: event.class
           },
-          commandRun(event)
-        );
+          decide: () => commandRun(event)
+        });
       }
     });
     log.commits.forEach((commit, k) => {
-      push(
-        {
+      out.push({
+        claim: {
           id: `commit_produced:/sessionLogs/${i}/commits/${k}`,
           kind: "commit_produced",
           sessionId,
           eventId: null,
           value: commit
         },
-        commitProduced(commit, evidence)
-      );
+        decide: (evidence) => commitProduced(commit, evidence)
+      });
     });
   });
   return out;
+}
+function observedClaims(evidence) {
+  return pendingClaims(evidence.sessionLogs ?? []).map(({ claim, decide }) => {
+    const decided2 = decide(evidence);
+    return decided2.verdict === "pass" ? { ...claim, verdict: "pass" } : { ...claim, verdict: decided2.verdict, reason: decided2.reason };
+  });
 }
 function observedClaimsDigest(claims) {
   return sha256Canonical(claims);

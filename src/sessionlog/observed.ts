@@ -9,7 +9,13 @@
 // A pure function of `evidence.sessionLogs` and the rest of the evidence, so offline verify
 // recomputes them from the record alone, without the log.
 
-import type { Evidence, ObservedClaim, SessionLogEntry, SessionLogEvent } from '../check/types.js';
+import type {
+  Evidence,
+  ObservedClaim,
+  ObservedKind,
+  SessionLogEntry,
+  SessionLogEvent,
+} from '../check/types.js';
 import { sha256Canonical } from '../spec/jcs.js';
 import type { JsonValue } from '../spec/json.js';
 
@@ -65,60 +71,81 @@ function commandRun(event: SessionLogEvent): Decided {
   );
 }
 
+// An observed claim before the record decides it: what the log says, which needs no evidence.
+export type ObservedClaimShape = Omit<ObservedClaim, 'verdict' | 'reason'>;
+
+type Pending = { claim: ObservedClaimShape; decide: (evidence: Evidence) => Decided };
+
 // In log order, then timeline order; each log's commits after its events.
-export function observedClaims(evidence: Evidence): ObservedClaim[] {
-  const out: ObservedClaim[] = [];
-  const push = (claim: Omit<ObservedClaim, 'verdict' | 'reason'>, decided: Decided) => {
-    out.push(
-      decided.verdict === 'pass'
-        ? { ...claim, verdict: 'pass' }
-        : { ...claim, verdict: decided.verdict, reason: decided.reason },
-    );
-  };
-  (evidence.sessionLogs ?? []).forEach((log, i) => {
+function pendingClaims(entries: readonly SessionLogEntry[]): Pending[] {
+  const out: Pending[] = [];
+  entries.forEach((log, i) => {
     const { sessionId } = log;
     log.events.forEach((event, j) => {
       const at = `/sessionLogs/${i}/events/${j}`;
       if (event.paths !== undefined) {
         event.paths.forEach((p, k) => {
-          push(
-            {
+          out.push({
+            claim: {
               id: `file_written:${at}/paths/${k}`,
               kind: 'file_written',
               sessionId,
               eventId: event.eventId,
               value: p.repoPath,
             },
-            fileWritten(event, p.repoPath, evidence),
-          );
+            decide: (evidence) => fileWritten(event, p.repoPath, evidence),
+          });
         });
       } else if (event.class !== undefined) {
-        push(
-          {
+        out.push({
+          claim: {
             id: `command_run:${at}`,
             kind: 'command_run',
             sessionId,
             eventId: event.eventId,
             value: event.class,
           },
-          commandRun(event),
-        );
+          decide: () => commandRun(event),
+        });
       }
     });
     log.commits.forEach((commit, k) => {
-      push(
-        {
+      out.push({
+        claim: {
           id: `commit_produced:/sessionLogs/${i}/commits/${k}`,
           kind: 'commit_produced',
           sessionId,
           eventId: null,
           value: commit,
         },
-        commitProduced(commit, evidence),
-      );
+        decide: (evidence) => commitProduced(commit, evidence),
+      });
     });
   });
   return out;
+}
+
+// The observed claims the logs give, undecided: the same claims, in the same order, as
+// observedClaims gives for evidence holding these logs.
+export function observedClaimShapes(entries: readonly SessionLogEntry[]): ObservedClaimShape[] {
+  return pendingClaims(entries).map((p) => p.claim);
+}
+
+export function observedClaims(evidence: Evidence): ObservedClaim[] {
+  return pendingClaims(evidence.sessionLogs ?? []).map(({ claim, decide }): ObservedClaim => {
+    const decided = decide(evidence);
+    return decided.verdict === 'pass'
+      ? { ...claim, verdict: 'pass' }
+      : { ...claim, verdict: decided.verdict, reason: decided.reason };
+  });
+}
+
+// Whether session logs show work: at least one `commit_produced` or `file_written` observed claim,
+// whatever its verdict; `command_run` claims never do. The one rule for both readers of it in the
+// hosted tier: the claim meter's "checked a claim" for a verdict from logs (hosted/src/meter.ts) and
+// selection signal E, `session_log` (hosted/src/selection.ts).
+export function showsWork(claims: readonly { readonly kind: ObservedKind }[]): boolean {
+  return claims.some((c) => c.kind === 'commit_produced' || c.kind === 'file_written');
 }
 
 export function observedClaimsDigest(claims: readonly ObservedClaim[]): string {

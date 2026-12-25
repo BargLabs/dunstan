@@ -25,7 +25,7 @@ handback covers what the issue asked for: an accurate report of the wrong work p
 
 ## What it runs, reads and sends
 
-The plugin starts the MCP server with `npx -y dunstan@0.1.31 mcp`, which downloads the `dunstan`
+The plugin starts the MCP server with `npx -y dunstan@0.1.32 mcp`, which downloads the `dunstan`
 package at that exact version from the npm registry. The package is one self-contained file with no
 dependencies. The server runs on your machine and reads GitHub's API directly from it: the pull
 request, its files, commits, check runs, workflow runs and artifacts, deployments, and the issues the
@@ -33,6 +33,24 @@ block references. For a GitLab merge request it reads the same evidence from the
 check names, with the optional GitLab token, which it never sends to GitHub; nor the GitHub token to
 GitLab. Every request is a read. Nothing is written to either forge or the repository, and nothing is
 sent to Barg Labs.
+
+## Changes in 0.1.32
+
+- **One line sends a Claude Code session to the hosted check (#235, #238).** `dunstan send`, run in
+  the repository on the pull request's branch, finds the pull request with the GitHub CLI (or takes
+  `--pr <n>`) and the Claude Code sessions that made its commits or wrote the files it changes. It
+  trims each on your machine as `dunstan session-log` does, prints what will be sent, posts one
+  request with the key in `DUNSTAN_KEY`, and prints the verdict. No prompt, answer, file content,
+  tool output, command text or path outside the repository is sent. `--dry-run` shows what would go
+  and sends nothing. A merged pull request can be sent too. `pass` from logs shows that the head
+  commit came from the session and that no commit the log names is missing from the pull request; it
+  does not check test counts or the report's prose. A commit a person made by hand, or one made by a
+  sub-agent, whose work Claude Code keeps in a file that is not read (#236), gives `unverifiable`.
+  Not tested on Windows.
+
+Also, outside this package (#239): the hosted check now checks a pull request when a session log
+sent with it names a commit or a written file, even when nothing else shows an agent made it, and
+counts it like any other checked pull request. The label `do not check` still excludes it.
 
 ## Changes in 0.1.31
 

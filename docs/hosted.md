@@ -1,12 +1,27 @@
 # The hosted tier
 
+To send a Claude Code session, run this in the repository once the pull request is open and pushed:
+
+```sh
+DUNSTAN_KEY=... npx -y dunstan send
+```
+
+It finds the pull request and the sessions Claude Code kept for this repository, trims each one on
+your machine, prints what will be sent, posts one request and prints the verdict. What leaves the
+machine is the repository and pull request, the pull request's description (or one fixed sentence
+that claims nothing), and for each session a log of its tool events: no prompt, answer, thinking,
+file content, tool output, command text or path outside the repository. `dunstan send --dry-run`
+prints exactly that and sends nothing. More in [Sending a Claude Code session](#sending-a-claude-code-session);
+the API it calls is below.
+
 An optional API beside the local tools. You send a coding agent's completion report (or just its
 `dunstan-handback` block) and name a pull request; Barg Labs' read-only GitHub App reads that pull
 request's metadata; the same checker as `dunstan check` checks each claim; and you get back a signed
 record you can re-run on your own machine for the same verdict.
 
 It is opt-in, per installation of the App. The CLI, the GitHub Action and the MCP self-check do not
-use it and do not need it: nothing leaves your runner unless you call this API. Dunstan returns
+use it and do not need it: nothing leaves your runner unless you call this API, which only
+`dunstan send` does. Dunstan returns
 evidence, not a gate: the hosted tier writes no check run and comments on nothing. Your own Action
 or gate decides what blocks.
 
@@ -43,10 +58,18 @@ whatever your workflow sends. A pull request is checked when at least one of the
 author is on the service's agent-account list; (B) its description has a line a coding tool writes, such as
 `Generated with [Claude Code]` or `Co-authored-by: Claude`; (C) its description has a
 `dunstan-handback` block; (D) it carries the label `darz:check` (also `darz-check`, `ai-generated`
-or `agent-pr`). HTML comments in the description are ignored, so a pull request template's prompts
-do not count. A label `do not check` (or `darz:do-not-check`) set before the merge overrides all
-four: no record is made and nothing is counted. A record made before the label was added still
-counts if the pull request merges. Commit messages are not read yet.
+or `agent-pr`); (E) the request sends session logs and at least one of them shows work: it gives a
+commit or a written file. A log that gives only commands is not a sign. HTML comments in the
+description are ignored, so a pull request template's prompts do not count. A label `do not check`
+(or `darz:do-not-check`) set before the merge overrides all five: no record is made and nothing is
+counted. A record made before the label was added still counts if the pull request merges. Commit
+messages are not read yet.
+
+Sending a log that shows work asks for the check. `dunstan send` sends one, so a pull request with no
+other sign is checked, and it then counts towards the month if it merges. Signal E uses the same
+rule as "checked a claim" below: one function, `showsWork` in `src/sessionlog/observed.ts`, decides
+both. A request with no session logs does not read E: its answer and its ledger row are what they
+were before E.
 
 **The agent-account list.** The list A reads is published:
 [`hosted/agent-accounts.json`](https://github.com/BargLabs/dunstan/blob/main/hosted/agent-accounts.json)
@@ -60,7 +83,9 @@ claim, counted once in the UTC month of its merge, however many records it has. 
 claim when it has claim rows from a block, or when it has no block, its verdict came from session
 logs (DRAFT, spec D.17.9), and the logs gave at least one commit or written file. A record with no
 block and no session logs is free, and so is one whose session logs gave only commands. The test
-`hosted/test/meter-checked-claim.test.ts` proves each case.
+`hosted/test/meter-checked-claim.test.ts` proves each case. A pull request selected by signal E
+alone counts like any other checked pull request: it takes a Free slot from its first claim check,
+and at the limit it is refused like any other. `hosted/test/session-log-signal.test.ts` proves it.
 
 **The Free limit.** A pull request takes one of the month's 20 slots from its first claim check. It
 holds that slot until its merge is read, across months and even while closed (it can be reopened);
@@ -365,8 +390,72 @@ not public, and before you publish one, remove its `thinking`, `redacted_thinkin
 
 ##### Sending a Claude Code session
 
-A Claude Code transcript is not a session log. Convert it first, on the machine the agent ran on,
-in the repository's checkout:
+In the repository, after the pull request is open and pushed:
+
+```sh
+DUNSTAN_KEY=... npx -y dunstan send
+```
+
+- **The pull request** is `--pr <n>`, or the one the GitHub CLI (`gh pr view`) names for the
+  current branch when it is installed and signed in. Otherwise `dunstan send` stops and prints its
+  own line with `--pr <number>` to fill in; it never guesses. It also stops, before anything is
+  sent, when `HEAD` is on no remote branch, or when `gh` shows that the pull request's head is
+  another commit, and says which commit is where.
+- **A merged pull request** can be sent too, from its branch. When it was merged with a merge
+  commit, the commits are counted from the base as it was before the merge, which `gh` gives;
+  without `gh`, name it with `--base '<merge commit>^1'`.
+- **The sessions** are the `--from <transcript.jsonl>` files, or else the transcripts Claude Code
+  keeps for this repository's root, its subdirectories and its worktrees, under
+  `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects`. Claude Code names each folder after the
+  working directory's path, with every character that is not a letter or digit written as `-`, so
+  two directories can share a folder. Only folders that match the repository's paths are listed,
+  and no other folder's file is opened. The first working directory a transcript in them
+  names decides whose it is: when that is outside the repository, it is read no further and left
+  out. A session that started in the repository and later ran something elsewhere is kept, and its
+  paths outside the repository are dropped. When the agent worked in a worktree inside the
+  repository that has since been removed, its paths are read relative to that worktree, and the
+  output says so. A session is sent when git confirms that it made at least one
+  commit on the branch, or when it wrote a file the branch changes, after the commit the
+  branch starts from and before the branch's last commit. So a session whose work a person
+  committed by hand is sent, and its answer is `unverifiable`: no log names that commit. The reason is printed for each session. At most 8 sessions are sent, those
+  that named commits first, newest first. A log over 4 MiB is left out, and so is any log that
+  would take the request over 16 MiB. Each one left out is named. When none is found, it says so,
+  names the folder it looked in, and prints the `--from` line. A sub-agent's work, which
+  Claude Code keeps in files of its own (`<session>/subagents/agent-*.jsonl`), is not read, so a
+  commit a sub-agent made is not named.
+- **The report** is the pull request's description when `gh` can read it (it is already on
+  GitHub, and may hold a `dunstan-handback` block, which is then checked), or else one fixed
+  sentence that claims nothing. The output says which was sent.
+- **What leaves the machine.** Before the request, it prints each session's id, its writes, its
+  commands by class, the outside paths it dropped, the commits it names and the log's size. Each
+  log is trimmed in memory by the same converter as `dunstan session-log`. Its `uri` is
+  `session-<session id>.json`, so no path of your machine is sent. `--dry-run` prints all of this,
+  sends nothing and needs no key. `--save <dir>` also writes the exact logs sent, and the signed
+  record and its signature that come back, under the names `rerun` gives. Without `--save`,
+  nothing is written to disk.
+- **The key** is read from `DUNSTAN_KEY` only. There is no flag, because a flag lands in shell
+  history. The key is never printed, not in part and not in an error. Without it, `dunstan send`
+  says where to make one (<https://app.darz.dev>, Keys) and stops. Requests go to
+  `https://dunstan.barglabs.ai/v0.1/check` and follow no redirect.
+- **The answer.** The verdict comes first, then one sentence for what it means here. For `pass`
+  from logs with no block, that sentence says the head commit came from the session, that no
+  commit it names is missing, and that test counts and the report's prose were not checked. Then
+  comes the record's address on app.darz.dev, which opens for a person signed in with access to the
+  installation, and its expiry. `skipped` is printed as its own outcome, says that nothing
+  was checked and why, and exits 2. Each error code above gets one line saying what to do next.
+  Exit codes are those of `dunstan check`: 0 pass, 1 fail, 2 unverifiable, and 3 for a stop or an
+  error.
+
+`src/cli/send.test.ts` holds each of these. One test checks that no fake secret (in a prompt, a
+command, a file's content, a tool output, an outside path or the environment) appears in the raw
+request bytes, the printed text or a saved file. Others cover a folder-name collision and an
+unrelated project, each stop, each answer and its exit code, and the key in the 401, network
+failure and redirect cases. `hosted/test/send.test.ts` posts a made session to the Worker's
+handler under the emulator and gets `pass`. Not tested on Windows: the converter maps only
+`/`-rooted paths, so written paths would be dropped there.
+
+The longer way, by hand: a Claude Code transcript is not a session log. Convert it first, on the
+machine the agent ran on, in the repository's checkout:
 
 ```sh
 dunstan session-log --from ~/.claude/projects/<project>/<session>.jsonl --out session.json
@@ -395,7 +484,21 @@ no verdict and no record, and nothing is counted:
 ```
 
 `reason` is `excluded` (the `do not check` label) or `no_selection_signal`. `signalsRead` lists the
-signals read and `signals` those that matched. A workflow that makes this call a required check
+signals read and `signals` those that matched. When the request's session logs show no work (only
+commands, say) and the pull request has no other sign, the answer is the same
+`no_selection_signal`, and `signalsRead` ends with `session_log`:
+
+```json
+{
+  "status": "skipped",
+  "reason": "no_selection_signal",
+  "signals": [],
+  "signalsRead": ["agent_account", "tool_signature_body", "handback_block", "customer_label", "session_log"]
+}
+```
+
+`dunstan send` then says that the session logs it sent named no commit and no written file, and
+that the label `darz:check` checks the pull request. A workflow that makes this call a required check
 should treat `skipped` as its own outcome, neither a pass nor a failure, and branch on `status`
 before it reads `verdict`.
 

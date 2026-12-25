@@ -8,15 +8,22 @@
 //                           "Co-authored-by: Claude", ...)
 //   C  handback_block       its body has a dunstan-handback block
 //   D  customer_label       it carries a label asking for the check
+//   E  session_log          the request's session logs show work: at least one gives a commit or a
+//                           written file, by showsWork (src/sessionlog/observed.ts), the rule the
+//                           meter's "checked a claim" uses. Read only when the request has logs.
 //
-// and a "do not check" label, set before merge, overrides all four. HTML comments are removed from
+// and a "do not check" label, set before merge, overrides all five. HTML comments are removed from
 // the body before B and C are looked for, since pull request templates keep their prompts in them.
+// E is not a fact of the pull request but of the request: the caller asked for the check and sent
+// what the session did. It reads the logs already read before GitHub was, so it adds no read.
 //
 // Not read here: commit messages for B (`tool_signature_commits`, a later change), and
 // the repository's pull request template, which would take a contents read that the transport
 // refuses (transport.ts). The source names and the label lists are the ones the hosted usage meter
 // records, so the two read the same ledger the same way.
 
+import type { SessionLogEntry } from '../../src/check/types.js';
+import { observedClaimShapes, showsWork } from '../../src/sessionlog/observed.js';
 import { scanHandbackBlocks } from '../../src/spec/extract.js';
 import PUBLISHED from '../agent-accounts.json' with { type: 'json' };
 import { GITHUB_HEADERS } from './github-app.js';
@@ -27,14 +34,17 @@ export type SignalSource =
   | 'tool_signature_body'
   | 'tool_signature_commits'
   | 'handback_block'
-  | 'customer_label';
+  | 'customer_label'
+  | 'session_log';
 
-const ORDER: readonly SignalSource[] = [
+// The order `signals`, `signalsRead` and the ledger's two lists are written in.
+export const SIGNAL_ORDER: readonly SignalSource[] = [
   'agent_account',
   'tool_signature_body',
   'tool_signature_commits',
   'handback_block',
   'customer_label',
+  'session_log',
 ];
 
 // Labels that ask for the check (D), and labels that exclude a pull request; compared without
@@ -131,9 +141,12 @@ function hasToolSignature(body: string): boolean {
   });
 }
 
+// `sessionLogs`: the request's logs as the extractor read them, or undefined when it has none (then
+// E is not read and the answer is the one it was before E).
 export function selectPullRequest(
   pr: PullRequestFacts,
   agentAccounts: ReadonlySet<string> | null,
+  sessionLogs?: readonly SessionLogEntry[],
 ): Selection {
   const read = new Set<SignalSource>();
   const matched = new Set<SignalSource>();
@@ -150,9 +163,13 @@ export function selectPullRequest(
   read.add('customer_label');
   const labels = pr.labels.map((l) => l.toLowerCase());
   if (labels.some((l) => OPT_IN_LABELS.includes(l))) matched.add('customer_label');
+  if (sessionLogs !== undefined) {
+    read.add('session_log');
+    if (showsWork(observedClaimShapes(sessionLogs))) matched.add('session_log');
+  }
   return {
-    signals: ORDER.filter((s) => matched.has(s)),
-    signalsRead: ORDER.filter((s) => read.has(s)),
+    signals: SIGNAL_ORDER.filter((s) => matched.has(s)),
+    signalsRead: SIGNAL_ORDER.filter((s) => read.has(s)),
     excluded: labels.some((l) => EXCLUSION_LABELS.includes(l)),
   };
 }

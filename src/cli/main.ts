@@ -3,7 +3,9 @@
 // a block, 2 when it prints one without the tests --tests-ci was asked for (no count settled), and 3
 // when git cannot answer; `suggest` exits 0 unless the report cannot be read; `junit-merge` exits 0
 // when it writes the file and 3 when it refuses; `init` exits 0 once it has printed or written its
-// plan, and 3 outside a git repository.
+// plan, and 3 outside a git repository. `send` exits as `check` does (0 pass, 1 fail, 2
+// unverifiable), 2 when the service skipped the pull request (nothing was checked), and 3 when it
+// stops before sending, the service answers an error, or the service cannot be reached.
 
 import { PullRequestMoved, PullRequestUnreadable } from '../evidence/github.js';
 import { ReportUnavailable } from '../evidence/report.js';
@@ -15,6 +17,7 @@ import { junitMerge } from './junit-merge.js';
 import { mcp } from './mcp.js';
 import { type CliIo, EXIT, UsageError } from './output.js';
 import { rerun } from './rerun.js';
+import { send } from './send.js';
 import { sessionLog } from './session-log.js';
 import { TranscriptGiven } from './session-logs.js';
 import { suggest } from './suggest.js';
@@ -50,6 +53,8 @@ usage:
   dunstan suggest [--report-file <path|->]
   dunstan session-log --from <transcript.jsonl> [--repo-root <dir>] [--base <ref>]
                       --out <log.json>
+  dunstan send [--pr <n>] [--from <transcript.jsonl>]... [--base <ref>] [--dry-run]
+               [--save <dir>]
   dunstan survey --repo <owner/name> --out <survey.json> [--summary <survey.md>]
                  [--last <n>] [--since <YYYY-MM-DD>] [--author <login>]...
                  [--report-comment-author <login>] [--advisory]
@@ -116,6 +121,16 @@ session-log
           outside it is dropped. Names each commit of merge-base(--base, HEAD)..HEAD (default
           base: the remote's default branch) whose committer time falls inside one of the
           session's shell calls. One transcript per run. Reads no network.
+send      sends this repository's Claude Code sessions to the hosted check and prints the verdict
+          (docs/hosted.md). Run it in the repository once the pull request is open:
+          DUNSTAN_KEY=... npx -y dunstan send. The pull request is --pr, or the one gh names for
+          this branch; HEAD must be pushed. The sessions are --from's transcripts, or those Claude
+          Code keeps for this repository (CLAUDE_CONFIG_DIR, or ~/.claude) that made a commit on
+          the branch or wrote a file it changes; each is trimmed on this machine as session-log trims
+          one. Prints what will be sent first; --dry-run stops there and needs no key. Sends no
+          prompt, answer, file content, tool output, command text or path outside the repository.
+          The key is read from DUNSTAN_KEY only and never printed. --save <dir> keeps the logs sent
+          and the signed record that comes back; without it nothing is written.
 survey    read-only (docs/survey.md): checks the --last (default 30, at most 200) most
           recently created closed pull requests as check does, the report in each body or the
           named author's latest comment; writes the survey record and a Markdown summary of the
@@ -158,6 +173,8 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
         return await suggest(args, io);
       case 'session-log':
         return await sessionLog(args, io);
+      case 'send':
+        return await send(args, io);
       case 'survey':
         return await survey(args, io);
       case 'junit-merge':

@@ -1,10 +1,14 @@
 // Which pull requests the hosted check makes a record for, from what the pull request itself shows
 // (docs/hosted.md, "Plans"): A an agent account as author, B a tool's signature line in the body, C a
-// handback block in the body, D the customer's label; and the customer's "do not check" label, which
-// overrides all four. Commit messages are not read yet, so that source is never reported as read.
+// handback block in the body, D the customer's label, E a posted session log that shows work; and the
+// customer's "do not check" label, which overrides all five. Commit messages are not read yet, so
+// that source is never reported as read.
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import type { SessionLogEntry, SessionLogEvent } from '../../src/check/types.js';
+import { RULES_ID } from '../../src/sessionlog/extract.js';
+import { observedClaimShapes, showsWork } from '../../src/sessionlog/observed.js';
 import {
   agentAccountsFor,
   type PullRequestFacts,
@@ -95,6 +99,113 @@ describe('selectPullRequest', () => {
     const s = selectPullRequest(facts({ author: 'copilot-swe-agent[bot]', body: null }), null);
     expect(s.signalsRead).toEqual(['tool_signature_body', 'handback_block', 'customer_label']);
     expect(s.signals).toEqual([]);
+  });
+});
+
+// Signal E (session_log): the request's session logs, as the extractor read them. A log with a
+// commit or a written file matches; one with only commands does not. With no logs E is not read.
+function entry(over: Partial<SessionLogEntry> = {}): SessionLogEntry {
+  return {
+    sessionId: 'session-1',
+    parentSessionId: null,
+    sha256: '0'.repeat(64),
+    provider: { harness: 'cursor', agent: null, models: [] },
+    adapter: { name: 'cursor', version: '0.1.0' },
+    rules: RULES_ID,
+    events: [],
+    commits: [],
+    counts: {
+      events: {},
+      unmappedPaths: 0,
+      unclassifiedCommands: 0,
+      unsupportedEvents: 0,
+      notCompletedWrites: 0,
+    },
+    ...over,
+  };
+}
+const COMMAND: SessionLogEvent = {
+  eventId: 'c1',
+  event: 'preToolUse',
+  toolName: 'Shell',
+  toolUseId: 's1',
+  class: 'test',
+  pattern: 'test.package-manager',
+  completed: true,
+};
+const WRITE: SessionLogEvent = {
+  eventId: 'w1',
+  event: 'postToolUse',
+  toolName: 'Write',
+  toolUseId: 'w1',
+  paths: [{ repoPath: 'src/a.ts', hashGiven: false }],
+  completed: true,
+};
+const COMMITTED = entry({ commits: ['a11ce5e0c0ffee00d00dfeed0000111122223333'] });
+const WROTE = entry({ events: [WRITE] });
+const RAN = entry({ events: [COMMAND] });
+const READ_ALL = [
+  'agent_account',
+  'tool_signature_body',
+  'handback_block',
+  'customer_label',
+  'session_log',
+];
+
+describe('selectPullRequest, signal E (session_log)', () => {
+  it('matches a log that gives a commit, and one that gives a written file, with no other sign', () => {
+    for (const log of [COMMITTED, WROTE]) {
+      expect(selectPullRequest(facts(), AGENTS, [log])).toEqual({
+        signals: ['session_log'],
+        signalsRead: READ_ALL,
+        excluded: false,
+      });
+    }
+  });
+
+  it('does not match a log that gives only commands, and still lists E as read', () => {
+    expect(selectPullRequest(facts(), AGENTS, [RAN])).toEqual({
+      signals: [],
+      signalsRead: READ_ALL,
+      excluded: false,
+    });
+  });
+
+  it('matches when one of two logs shows work', () => {
+    expect(selectPullRequest(facts(), AGENTS, [RAN, WROTE]).signals).toEqual(['session_log']);
+    expect(selectPullRequest(facts(), AGENTS, [COMMITTED, RAN]).signals).toEqual(['session_log']);
+  });
+
+  it('does not read E without session logs: the answer is the four-source one, unchanged', () => {
+    const without = selectPullRequest(facts(), AGENTS);
+    expect(without.signalsRead).toEqual(READ_ALL.slice(0, 4));
+    expect(selectPullRequest(facts(), AGENTS, undefined)).toEqual(without);
+  });
+
+  it('lists session_log last, after the other signals that matched', () => {
+    const s = selectPullRequest(
+      facts({ author: 'copilot-swe-agent[bot]', labels: ['darz:check'] }),
+      AGENTS,
+      [COMMITTED],
+    );
+    expect(s.signals).toEqual(['agent_account', 'customer_label', 'session_log']);
+    expect(s.signalsRead.at(-1)).toBe('session_log');
+  });
+
+  it('is overridden by the exclusion label, like the other four', () => {
+    for (const label of ['do not check', 'darz:do-not-check']) {
+      const s = selectPullRequest(facts({ labels: [label] }), AGENTS, [COMMITTED, WROTE]);
+      expect(s.excluded).toBe(true);
+      expect(s.signals).toEqual(['session_log']);
+    }
+  });
+
+  it('uses the meter’s rule: it matches exactly when showsWork does over the logs’ claims', () => {
+    for (const logs of [[COMMITTED], [WROTE], [RAN], [RAN, RAN], [RAN, WROTE], [entry()]]) {
+      expect(selectPullRequest(facts(), AGENTS, logs).signals.includes('session_log')).toBe(
+        showsWork(observedClaimShapes(logs)),
+      );
+    }
   });
 });
 
