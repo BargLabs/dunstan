@@ -52,8 +52,10 @@ import { branchCommits } from './session-log.js';
 export const HOSTED_URL = 'https://dunstan.barglabs.ai/v0.1/check';
 export const FIXED_REPORT =
   'Sent by dunstan send with session logs and no report of its own: this sentence claims nothing.';
-const KEYS = 'https://app.darz.dev';
-const APP = 'https://github.com/apps/darz-by-barg-labs';
+const KEYS = 'https://app.cejel.ai';
+const APP = 'https://github.com/apps/cejel-by-barg-labs';
+// Where GitHub installs the App, or for an account that has it, changes the repositories it reads.
+const REPOSITORIES = `${APP}/installations/new`;
 // The line a person can run as printed, whether or not dunstan is installed.
 const SEND = 'npx -y dunstan send';
 const UPDATE = 'npx -y dunstan@latest send';
@@ -71,7 +73,7 @@ export const HOSTED_ERROR_LINES: Readonly<Record<string, string>> = {
   repository_required_on_free: `on Free and the trial a key works for one repository, and this key names none: nothing was checked. Make a key for this repository at ${KEYS} (Keys).`,
   key_not_for_repository: `the key in DUNSTAN_KEY is for another repository: nothing was checked. Use this repository's key, or make one at ${KEYS} (Keys).`,
   installation_unavailable: `the GitHub App installation cannot be used (suspended, or being removed): nothing was checked. Check the installation at ${APP}.`,
-  not_readable: `the GitHub App cannot read this repository or pull request: nothing was checked. Install it on the repository (${APP}), and check the pull request number.`,
+  not_readable: `the GitHub App cannot read this repository or pull request: nothing was checked. The usual cause is that the App is not on this repository. Open ${REPOSITORIES}, choose the account, add the repository under Repository access and save, then run ${SEND} again. If it is there already, check the pull request number.`,
   not_found: `the service has no such address: nothing was checked. Update dunstan (${UPDATE}).`,
   method_not_allowed: `the service refused the method: nothing was checked. Update dunstan (${UPDATE}).`,
   pull_request_moved: `the pull request moved while it was checked: nothing was checked. Wait for pushes to finish, then run ${SEND} again.`,
@@ -324,6 +326,14 @@ function discoveryNotes(d: Discovery): string[] {
   return notes;
 }
 
+// One line, however many worktrees and subdirectories have a folder: the shortest name, which is the
+// repository's own when it has one, and how many more.
+function lookedIn(folders: readonly string[]): string {
+  const first = [...folders].sort((a, b) => a.length - b.length || (a < b ? -1 : 1))[0];
+  const more = folders.length - 1;
+  return `  looked in: ${first}${more === 0 ? '' : `, and ${more} more for its worktrees and subdirectories`}`;
+}
+
 const leftOutLine = (l: LeftOut) => `left out: session ${printable(l.sessionId)} (${l.why})`;
 
 function causeCode(e: unknown): string {
@@ -507,13 +517,13 @@ export async function send(args: string[], io: CliIo): Promise<number> {
     const found = findSessions({ projectsDir, roots, branch });
     candidates = found.sessions;
     notes = discoveryNotes(found);
-    header.push(...found.folders.map((f) => `  looked in: ${f}`));
+    if (found.folders.length > 0) header.push(lookedIn(found.folders));
     if (candidates.length === 0) {
       const folder = join(projectsDir, projectFolderName(toplevel));
       return stop(
         [
           'no Claude Code session of this repository made a commit on the branch, or wrote a file it changes before its last commit: nothing was sent.',
-          ...found.folders.map((f) => `  looked in: ${f}`),
+          ...(found.folders.length > 0 ? [lookedIn(found.folders)] : []),
           ...(found.folders.length > 0 && found.missing.length > 1
             ? [`  no folder for ${found.missing.length} of this repository's worktrees`]
             : found.missing.length > 1

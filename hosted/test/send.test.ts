@@ -45,7 +45,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.32', digest: { sha256: '0'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.33', digest: { sha256: '0'.repeat(64) } };
 
 function sshString(value: Buffer | string): Buffer {
   const bytes = Buffer.from(value);
@@ -262,7 +262,7 @@ describe('dunstan send, posted to the hosted handler under the emulator', () => 
         [
           '^verdict: pass',
           "The head commit came from this session and no commit it names is missing from the pull request; test counts and the report's prose were not checked\\.",
-          'record: https://app\\.darz\\.dev/records/[0-9a-f]{64} \\(sign in to open it\\), kept until \\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z',
+          'record: https://app\\.cejel\\.ai/records/[0-9a-f]{64} \\(sign in to open it\\), kept until \\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z',
           '',
         ].join('\n'),
       ),

@@ -25,7 +25,7 @@ handback covers what the issue asked for: an accurate report of the wrong work p
 
 ## What it runs, reads and sends
 
-The plugin starts the MCP server with `npx -y dunstan@0.1.32 mcp`, which downloads the `dunstan`
+The plugin starts the MCP server with `npx -y dunstan@0.1.33 mcp`, which downloads the `dunstan`
 package at that exact version from the npm registry. The package is one self-contained file with no
 dependencies. The server runs on your machine and reads GitHub's API directly from it: the pull
 request, its files, commits, check runs, workflow runs and artifacts, deployments, and the issues the
@@ -33,6 +33,14 @@ block references. For a GitLab merge request it reads the same evidence from the
 check names, with the optional GitLab token, which it never sends to GitHub; nor the GitHub token to
 GitLab. Every request is a read. Nothing is written to either forge or the repository, and nothing is
 sent to Barg Labs.
+
+## Changes in 0.1.33
+
+- **`dunstan send` after a first try (#241, #243).** The hosted service is now named Cejel: the links
+  `dunstan send` prints go to its GitHub App's new address and to `app.cejel.ai`. The App's old
+  address, which 0.1.32 prints, no longer leads to it. When the App does not cover the repository,
+  the error says so first and says how to add it. The folders it looked in are one line. What is
+  sent, and every verdict, is as in 0.1.32.
 
 ## Changes in 0.1.32
 

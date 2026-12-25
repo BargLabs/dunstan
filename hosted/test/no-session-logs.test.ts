@@ -3,7 +3,7 @@
 // hosted check wrote before session logs were accepted. golden/no-session-logs.json holds, for each
 // request, the SHA-256 of all four, written by this test (DUNSTAN_WRITE_HOSTED_GOLDEN=1) at
 // origin/main 625b7fd, before any hosted code changed, and rewritten for checkers 0.1.29 (#213),
-// 0.1.30, 0.1.31 and 0.1.32, each after verifying the prior version matched every golden digest: the version is the only change.
+// 0.1.30, 0.1.31, 0.1.32 and 0.1.33, each after verifying the prior version matched every golden digest: the version is the only change.
 // Since #215 the answer's expiresAt runs from the stored object's
 // `uploaded`, which the R2 emulator stamps by the wall clock: each trace pins it to that object and
 // writes it as EXPIRES_AT. The digests were rewritten once for that, after main's code (625b7fd's
@@ -40,7 +40,7 @@ import {
 } from './support.js';
 
 const GOLDEN = new URL('golden/no-session-logs.json', import.meta.url);
-const CHECKER = { name: 'dunstan', version: '0.1.32', digest: { sha256: 'd'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.33', digest: { sha256: 'd'.repeat(64) } };
 const NOW = new Date('2026-10-04T12:00:00Z');
 const cases = [...loadCases('controls'), ...loadCases('planted')];
 
