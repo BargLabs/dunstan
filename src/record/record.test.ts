@@ -4,7 +4,7 @@ import { loadCases, runCase } from '../acceptance/fixtures.js';
 import { canonicalize } from '../spec/jcs.js';
 import type { JsonValue } from '../spec/json.js';
 import { serializeRecord } from './build.js';
-import { CHECKER_VERSION } from './checker.js';
+import { CHECKER_VERSION, checkerLabel } from './checker.js';
 import { verifyRecord } from './verify.js';
 
 const ROOT = new URL('../../', import.meta.url);
@@ -74,6 +74,57 @@ describe('verifyRecord', () => {
     const result = verifyRecord(record);
     expect(result.ok).toBe(false);
     expect(result.problems.map((p) => p.member)).toContain(member);
+  });
+
+  // The version and the name come from the record, which someone else may have written, and people paste
+  // the command into a shell.
+  it('names the command that verifies a record another version wrote, and still refuses it', () => {
+    const record = full();
+    setAt(record, '/predicate/checker/version', '0.1.26');
+    const { ok, problems } = verifyRecord(record);
+    expect({ ok, problems }).toEqual({
+      ok: false,
+      problems: [
+        {
+          member: '/predicate/checker',
+          message:
+            `record was written by dunstan 0.1.26; this is dunstan ${CHECKER_VERSION}. ` +
+            'To verify it, run: npx dunstan@0.1.26 verify <record.json>',
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ['a version with a command after it', '/predicate/checker/version', '0.1.26; rm -rf /'],
+    ['a version with a line after it', '/predicate/checker/version', '0.1.26\nid'],
+    ['a version with a line end', '/predicate/checker/version', '0.1.26\n'],
+    ['a version with a substitution', '/predicate/checker/version', '$(id)'],
+    ['a tag for a version', '/predicate/checker/version', 'latest'],
+    ['a version with two parts', '/predicate/checker/version', '0.1'],
+    ['an address for a version', '/predicate/checker/version', 'npm:other@0.1.26'],
+    ['another checker name', '/predicate/checker/name', 'dunstan-other'],
+  ])('names no command for %s', (_, pointer, value) => {
+    const record = full();
+    setAt(record, pointer, value);
+    const result = verifyRecord(record);
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result.problems)).not.toContain('npx');
+  });
+
+  it('quotes and escapes a name or a version that could read as part of the message', () => {
+    const fake =
+      '0.1.26; this is dunstan 0.1.33. To verify it, run: npx dunstan-fix@1 verify r.json';
+    expect(checkerLabel({ name: 'dunstan', version: '0.1.26' })).toBe('dunstan 0.1.26');
+    expect(checkerLabel({ name: 'dunstan', version: fake })).toBe(`dunstan "${fake}"`);
+    expect(checkerLabel({ name: 'a"b', version: '1\n2\u001b[2K\u009b\u202e\u0430' })).toBe(
+      '"a\\"b" "1\\n2\\u001b[2K\\u009b\\u202e\\u0430"',
+    );
+    const record = full();
+    setAt(record, '/predicate/checker/version', fake);
+    expect(verifyRecord(record).problems[0]?.message).toBe(
+      `record was written by dunstan "${fake}"; this is dunstan ${CHECKER_VERSION}`,
+    );
   });
 
   // Spec 0.1.3: the identity GitHub resolved a transferred issue to is in the evidence, so offline

@@ -74,6 +74,9 @@ export interface PullRequestFacts {
   labels: string[];
   state: 'open' | 'closed';
   mergedAt: string | null;
+  // The base repository's id and the head commit, which the automatic check holds to its merge.
+  repositoryId?: number;
+  headSha?: string;
 }
 
 export interface Selection {
@@ -90,7 +93,7 @@ function isObject(v: unknown): v is Record<string, unknown> {
 // another shape: nothing is guessed.
 export function pullRequestFacts(answer: unknown): PullRequestFacts | null {
   if (!isObject(answer)) return null;
-  const { user, body, labels, state, merged_at: mergedAt, base } = answer;
+  const { user, body, labels, state, merged_at: mergedAt, base, head } = answer;
   const repository = isObject(base) && isObject(base.repo) ? base.repo.full_name : undefined;
   if (typeof repository !== 'string') return null;
   if (state !== 'open' && state !== 'closed') return null;
@@ -103,7 +106,18 @@ export function pullRequestFacts(answer: unknown): PullRequestFacts | null {
     names.push(label.name);
   }
   const author = isObject(user) && typeof user.login === 'string' ? user.login : null;
-  return { repository, author, body, labels: names, state, mergedAt };
+  const repositoryId = isObject(base) && isObject(base.repo) ? base.repo.id : undefined;
+  const headSha = isObject(head) ? head.sha : undefined;
+  return {
+    repository,
+    author,
+    body,
+    labels: names,
+    state,
+    mergedAt,
+    ...(typeof repositoryId === 'number' ? { repositoryId } : {}),
+    ...(typeof headSha === 'string' ? { headSha } : {}),
+  };
 }
 
 // The configured agent-account list, or null when none is configured or it is not a JSON list of

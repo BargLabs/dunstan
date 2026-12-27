@@ -96,6 +96,16 @@ pnpm exec wrangler d1 execute dunstan-hosted --remote --config hosted/wrangler.t
 
 The list must end with `expires_at` and `repository`.
 
+Migration `0005_automatic_records.sql` adds `automatic_repositories` and `automatic_checks`, both
+empty. Apply it before deploying the Worker that reads them, and before the darz-hosted deploy that
+writes the first. An App created before it also needs the event: in the App's settings, Permissions
+and events, Subscribe to events, tick Pull request. It changes no permission. Do it last, once the
+Worker is deployed.
+
+Migration `0006_meter_repository_id.sql` adds `repository_id` to `claim_meter_prs`, NULL in every row
+there is; the Worker fills it in as it writes. Apply it before deploying the Worker that writes it. The
+Worker before it, and darz-hosted, work with it as without.
+
 Signal A of the hosted selection reads the agent-account list `hosted/agent-accounts.json`, a JSON
 list of GitHub logins, published on `main` in BargLabs/dunstan with each release. The Worker reads
 it from its build, so it needs no variable. The plain variable `AGENT_ACCOUNTS`, if the operator
@@ -116,7 +126,7 @@ Set it again whenever the file changes.
 
 [`hosted/github-app-manifest.json`](../../hosted/github-app-manifest.json) declares the App:
 read-only permissions (Metadata, Pull requests, Checks, Issues, Deployments, Actions, Contents),
-no events, the webhook at `https://$HOST/v0.1/webhooks/github`, and the Contents: read caveat in its
+the `pull_request` event, the webhook at `https://$HOST/v0.1/webhooks/github`, and the Contents: read caveat in its
 description. Write the creation page and open it:
 
 ```sh
@@ -297,8 +307,9 @@ The last command prints two lines, and they must agree.
 - **Uninstall.** Deleting an installation removes its keys and records at once; the daily sweep
   (`17 3 * * *` UTC) finishes any interrupted deletion and catches an uninstall whose webhook was
   lost. Check with the `SELECT` in step 7.
-- **Request logs.** `hosted/wrangler.toml` turns on Workers Logs for the Worker's own two console
-  lines only (an internal error's type and frames; the sweep's counts), with invocation logs and
+- **Request logs.** `hosted/wrangler.toml` turns on Workers Logs for the Worker's own three
+  console lines only (an internal error's type and frames; the counts of the sweep and of the
+  automatic checks), with invocation logs and
   traces off. Read them in the Cloudflare dashboard under the `dunstan-hosted` Worker's Logs tab.
   Cloudflare keeps them 7 days. `docs/hosted.md`, "What is kept", states this to customers, and the
   privacy notice must say the same before the first deploy that carries the setting.

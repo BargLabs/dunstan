@@ -679,6 +679,15 @@ describe('the listing', () => {
     expect(members).toContain('/selection/listing/pullRequests/length');
   });
 
+  it('quotes a version that could read as part of the message', async () => {
+    const { record } = await collect(others(1));
+    const edited = structuredClone(record);
+    edited.checker.version = '9; run: npx x\n';
+    expect(verifySurveyRecord(edited).problems[0]?.message).toMatch(
+      /^survey was written by dunstan "9; run: npx x\\n"; this is dunstan [\d.]+$/,
+    );
+  });
+
   it('fails verify on a listing read past its end', async () => {
     const { record } = await collect(others(250), PARAMETERS, 3);
     const cut = structuredClone(record);

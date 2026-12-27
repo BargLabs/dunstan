@@ -13,18 +13,20 @@ import {
   type Request as MiniflareRequest,
   Response as MiniflareResponse,
 } from 'miniflare';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { fakeGitHub } from '../../src/__tests__/fake-github.js';
 import { verifyRecord } from '../../src/record/verify.js';
 import { parseStrictJson } from '../../src/spec/json.js';
 import { buildHosted, type HostedBuild } from '../build/build.js';
 import { setRetentionSql } from '../scripts/set-retention.js';
+import { AUTOMATIC_CRON } from '../src/app.js';
 import type { Database, RecordBucket } from '../src/env.js';
 import { checkRoute } from '../src/transport.js';
 import { webhookSignature } from '../src/webhook.js';
 import {
   appKey,
   fakeNetwork,
+  HEAD,
   INSTALLATION,
   installationPayload,
   issueKey,
@@ -153,7 +155,7 @@ describe('the built Worker on the Workers runtime', () => {
     expect(status).toBe(200);
     expect(body).toEqual({
       status: 'ok',
-      checker: { name: 'dunstan', version: '0.1.33', digest: { sha256: built.digest } },
+      checker: { name: 'dunstan', version: '0.1.34', digest: { sha256: built.digest } },
       spec: '0.1.14',
     });
   });
@@ -373,6 +375,67 @@ describe('the built Worker on the Workers runtime', () => {
     await worker.scheduled({ cron: '17 3 * * *' });
     expect(await stored()).toEqual([]);
   });
+
+  // Automatic records through both of the Worker's own entries: behind the answer to the webhook
+  // (waitUntil) and by the five-minute cron, under the name Cloudflare calls it by.
+  it('makes automatic records behind the webhook and by the cron wrangler.toml sets', async () => {
+    expect(wranglerSetting('crons')).toContain(JSON.stringify(AUTOMATIC_CRON));
+    const at = new Date().toISOString();
+    await DB.prepare(setRetentionSql(INSTALLATION, 90)).run();
+    await DB.prepare("UPDATE installations SET plan = 'pro' WHERE id = ?").bind(INSTALLATION).run();
+    await DB.prepare(
+      'INSERT INTO automatic_repositories (installation_id, repository_id, repository, mode, ' +
+        "enabled_at, updated_at) VALUES (?, 1296269, ?, 'every', ?, ?)",
+    )
+      .bind(INSTALLATION, REPO, at, at)
+      .run();
+    const waiting = async () =>
+      (await DB.prepare('SELECT COUNT(*) AS n FROM automatic_checks').first<{ n: number }>())?.n;
+    const answers = recordedGitHub();
+    const pull = JSON.parse(answers.get(`GET /repos/${REPO}/pulls/${PR}`)?.body ?? '{}');
+    answers.set(`GET /repos/${REPO}/pulls/${PR}`, {
+      status: 200,
+      body: JSON.stringify({
+        ...pull,
+        body: scenarioReport(),
+        state: 'closed',
+        merged_at: '2026-10-04T11:59:00Z',
+      }),
+    });
+    customGitHub = fakeNetwork(answers).fetch;
+    try {
+      const before = await stored(`records/${INSTALLATION}/`);
+      const delivered = await deliver('pull_request', {
+        action: 'closed',
+        installation: { id: INSTALLATION },
+        repository: { id: 1296269, full_name: REPO },
+        pull_request: { number: PR, merged: true, head: { sha: HEAD } },
+      });
+      expect(delivered.status).toBe(202);
+      await vi.waitFor(async () => expect(await waiting()).toBe(0), { timeout: 20_000 });
+      expect(await stored(`records/${INSTALLATION}/`)).toHaveLength(before.length + 1);
+
+      await DB.prepare('DELETE FROM claim_meter_prs').run();
+      await DB.prepare(
+        'INSERT INTO automatic_checks (installation_id, repository_id, repository, pull_number, ' +
+          'head_sha, next_attempt_at, created_at) VALUES (?, 1296269, ?, ?, ?, ?, ?)',
+      )
+        .bind(INSTALLATION, REPO, PR, HEAD, at, at)
+        .run();
+      const worker = (await mf.getWorker()) as unknown as {
+        scheduled(options: { cron: string }): Promise<unknown>;
+      };
+      await worker.scheduled({ cron: AUTOMATIC_CRON });
+      await vi.waitFor(async () => expect(await waiting()).toBe(0), { timeout: 20_000 });
+      expect(await stored(`records/${INSTALLATION}/`)).toHaveLength(before.length + 2);
+    } finally {
+      customGitHub = null;
+      await DB.prepare('DELETE FROM automatic_repositories').run();
+      await DB.prepare("UPDATE installations SET plan = 'operator' WHERE id = ?")
+        .bind(INSTALLATION)
+        .run();
+    }
+  }, 60_000);
 
   // DRAFT D.18: the built Worker validates review blocks (valid and invalid) in workerd using the
   // precompiled validator — never Ajv runtime compilation — and every outbound read passes checkRoute.

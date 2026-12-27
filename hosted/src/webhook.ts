@@ -2,11 +2,16 @@
 // HMAC-SHA256 of the raw body under the webhook secret) is checked before anything is read.
 // installation.created records the installation; installation.deleted deletes its keys and records
 // at once (store.ts, deleteInstallation); installation_target.renamed follows the account's new
-// login. Every other event is acknowledged and ignored.
+// login. pull_request.closed with a merge queues the change's automatic record, if its repository has
+// them on (automatic.ts), and gives a change already in the usage ledger its merge date, whether they
+// are on or not. Every other event is acknowledged and ignored.
 
+import { mergedAtOf, mergedPullRequest, queueCheck, runCheckJob } from './automatic.js';
+import type { Deps } from './check.js';
 import { buffer, hex, utf8 } from './encoding.js';
 import type { Env } from './env.js';
 import { HttpError, json, readBody } from './http.js';
+import { recordMergeState } from './meter.js';
 import { addInstallation, deleteInstallation, renameInstallation } from './store.js';
 
 const MAX_WEBHOOK_BYTES = 5 * 1024 * 1024;
@@ -60,7 +65,37 @@ function login(value: unknown): string {
   return value;
 }
 
-export async function handleWebhook(request: Request, env: Env, now: Date): Promise<Response> {
+// The job is in D1 before the delivery is acknowledged; the check itself runs behind the answer,
+// since GitHub waits ten seconds for one.
+async function handlePullRequest(body: string, env: Env, deps: Deps): Promise<Response> {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    throw new HttpError(400, 'bad_request', 'the delivery is not JSON');
+  }
+  const merged = mergedPullRequest(payload);
+  if (merged === null) return json({ ignored: 'pull_request' }, 202);
+  const now = deps.now();
+  const queued = await queueCheck(env.DB, merged, now);
+  // A change checked before its merge counts in the month of the merge, and off the Free cap nothing
+  // else reads when that was. Only a row that is there is changed: a change never checked has none.
+  const mergedAt = mergedAtOf(payload);
+  if (mergedAt !== null) {
+    const held = {
+      repository: merged.repository.toLowerCase(),
+      pull_number: merged.pull_number,
+    };
+    const { installation_id: installation, repository_id: id } = merged;
+    await recordMergeState(env.DB, installation, held, id, 'closed', mergedAt, now);
+  }
+  if (!queued) return json({ ignored: 'pull_request' }, 202);
+  deps.later?.(runCheckJob(env, deps, merged));
+  return json({ installation: merged.installation_id, action: 'queued' }, 202);
+}
+
+export async function handleWebhook(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
   const body = await readBody(request, MAX_WEBHOOK_BYTES);
   if (
     !(await signatureValid(
@@ -72,6 +107,7 @@ export async function handleWebhook(request: Request, env: Env, now: Date): Prom
     throw new HttpError(401, 'bad_signature', 'the webhook signature does not verify');
   }
   const event = request.headers.get('x-github-event');
+  if (event === 'pull_request') return handlePullRequest(body, env, deps);
   if (event !== 'installation' && event !== 'installation_target') {
     return json({ ignored: event }, 202);
   }

@@ -51,6 +51,8 @@ export interface LedgerEntry {
   installationId: number;
   // owner/name in lower case.
   repository: string;
+  // GitHub's id for it, or null when the check did not read it.
+  repositoryId: number | null;
   pullNumber: number;
   recordId: string;
   hasCheckedClaim: boolean;
@@ -128,8 +130,8 @@ function upsertSql(guard: string): string {
   return (
     'INSERT INTO claim_meter_prs (installation_id, repository, pull_number, first_record_id, ' +
     'last_record_id, record_count, has_checked_claim, signals_json, signals_read_json, merged_at, ' +
-    'closed_unmerged, billing_month, created_at, updated_at, last_merge_read_at) ' +
-    'SELECT ?1, ?2, ?3, ?4, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?12, ?12, ?12 ' +
+    'closed_unmerged, billing_month, created_at, updated_at, last_merge_read_at, repository_id) ' +
+    'SELECT ?1, ?2, ?3, ?4, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?12, ?12, ?12, ?13 ' +
     `WHERE EXISTS (SELECT 1 FROM installations WHERE id = ?1 AND deleting = 0)${guard} ` +
     'ON CONFLICT (installation_id, repository, pull_number) DO UPDATE SET ' +
     'last_record_id = excluded.last_record_id, record_count = record_count + 1, ' +
@@ -139,7 +141,8 @@ function upsertSql(guard: string): string {
     'billing_month = COALESCE(excluded.billing_month, billing_month), ' +
     'closed_unmerged = CASE WHEN COALESCE(excluded.merged_at, merged_at) IS NULL ' +
     'THEN excluded.closed_unmerged ELSE 0 END, ' +
-    'updated_at = excluded.updated_at, last_merge_read_at = excluded.last_merge_read_at'
+    'updated_at = excluded.updated_at, last_merge_read_at = excluded.last_merge_read_at, ' +
+    'repository_id = COALESCE(excluded.repository_id, repository_id)'
   );
 }
 
@@ -171,20 +174,102 @@ async function upsertStatement(
       entry.mergedAt === null ? null : billingMonth(entry.mergedAt),
       token,
       now.toISOString(),
+      entry.repositoryId,
     );
+}
+
+// A change as GitHub gives it: whose it is, whatever name its row is under, and when it merged.
+export interface Change {
+  installationId: number;
+  repositoryId: number;
+  // The name the repository has now, in lower case.
+  repository: string;
+  pullNumber: number;
+  mergedAt: string | null;
+}
+
+const OWN = 'installation_id = ?1 AND pull_number = ?2 AND repository_id = ?3';
+const NAMED = 'installation_id = ?1 AND pull_number = ?2 AND repository = ?4';
+
+// Puts a row without the repository's id into the change's own row, if it has one, and removes it.
+function foldStatements(db: Database, change: Change, name: string) {
+  const { installationId, pullNumber, repositoryId } = change;
+  const sql = (text: string) =>
+    db.prepare(text).bind(installationId, pullNumber, repositoryId, name);
+  return [
+    sql(
+      'UPDATE claim_meter_prs SET ' +
+        'has_checked_claim = MAX(claim_meter_prs.has_checked_claim, spare.has_checked_claim), ' +
+        'record_count = claim_meter_prs.record_count + spare.record_count, ' +
+        'merged_at = COALESCE(claim_meter_prs.merged_at, spare.merged_at), ' +
+        'billing_month = COALESCE(claim_meter_prs.billing_month, spare.billing_month) ' +
+        `FROM (SELECT * FROM claim_meter_prs WHERE ${NAMED} AND repository_id IS NULL) AS spare ` +
+        'WHERE claim_meter_prs.installation_id = ?1 AND claim_meter_prs.pull_number = ?2 ' +
+        'AND claim_meter_prs.repository_id = ?3',
+    ),
+    sql(
+      `DELETE FROM claim_meter_prs WHERE ${NAMED} AND repository_id IS NULL ` +
+        `AND EXISTS (SELECT 1 FROM claim_meter_prs WHERE ${OWN})`,
+    ),
+  ];
+}
+
+// Leaves a change one row, under the name its repository has now: counted once, holding one Free slot.
+// First a row under that name that is another change's is moved aside: another repository's by its id,
+// or one without an id that merged at another time. One without an id that can be this change's is.
+function settleStatements(db: Database, change: Change) {
+  const { installationId, pullNumber, repositoryId, repository, mergedAt } = change;
+  return [
+    db
+      .prepare(
+        "UPDATE OR REPLACE claim_meter_prs SET repository = ?4 || '@' || COALESCE(repository_id, 0) " +
+          `WHERE ${NAMED} AND (repository_id <> ?3 ` +
+          'OR (repository_id IS NULL AND merged_at IS NOT NULL AND merged_at IS NOT ?5))',
+      )
+      .bind(installationId, pullNumber, repositoryId, repository, mergedAt),
+    ...foldStatements(db, change, repository),
+    db
+      .prepare(`UPDATE claim_meter_prs SET repository = ?4 WHERE ${OWN} AND repository <> ?4`)
+      .bind(installationId, pullNumber, repositoryId, repository),
+  ];
+}
+
+export async function settleChange(db: Database, change: Change): Promise<void> {
+  await db.batch(settleStatements(db, change));
+}
+
+// The row under `name`, which has no repository id, is known to be this change's.
+export async function adoptRow(db: Database, change: Change, name: string): Promise<void> {
+  await db.batch([
+    ...foldStatements(db, change, name),
+    db
+      .prepare(
+        `UPDATE claim_meter_prs SET repository_id = ?3 WHERE ${NAMED} AND repository_id IS NULL`,
+      )
+      .bind(change.installationId, change.pullNumber, change.repositoryId, name),
+  ]);
+}
+
+// Settled again with the write itself: the repository can be renamed, and checked under its new name,
+// while a check runs.
+function settledFor(db: Database, entry: LedgerEntry) {
+  const { repositoryId } = entry;
+  return repositoryId === null ? [] : settleStatements(db, { ...entry, repositoryId });
 }
 
 // Writes a check's result into the ledger, unless the installation is being deleted (false).
 export async function upsertLedger(db: Database, entry: LedgerEntry, now: Date): Promise<boolean> {
-  const statement = await upsertStatement(db, entry, '', '', now);
-  const { meta } = await statement.run();
-  return meta.changes === 1;
+  const upsert = await upsertStatement(db, entry, '', '', now);
+  const done = (await db.batch([...settledFor(db, entry), upsert])) as {
+    meta: { changes: number };
+  }[];
+  return done.at(-1)?.meta.changes === 1;
 }
 
 // For a Free check that holds a work lease: in one transaction, writes the result into the ledger if
-// the lease is still the caller's and unexpired, and removes that lease. False, with nothing written
+// the lease is still the caller's and unexpired, and removes that lease. False, with no result written
 // and no lease removed, when the lease was lost: a check that lost its lease cannot publish a result
-// or remove its replacement's lease.
+// or remove its replacement's lease. The change's row can have been settled under its name all the same.
 export async function finalizeLedger(
   db: Database,
   entry: LedgerEntry,
@@ -192,7 +277,8 @@ export async function finalizeLedger(
   now: Date,
 ): Promise<boolean> {
   const upsert = await upsertStatement(db, entry, LEASE_GUARD, attemptToken, now);
-  const [written] = (await db.batch([
+  const done = (await db.batch([
+    ...settledFor(db, entry),
     upsert,
     db
       .prepare(
@@ -206,7 +292,7 @@ export async function finalizeLedger(
         now.toISOString(),
       ),
   ])) as { meta: { changes: number } }[];
-  return written?.meta.changes === 1;
+  return done.at(-2)?.meta.changes === 1;
 }
 
 // ---------------------------------------------------------------- the Free cap
@@ -348,10 +434,13 @@ export async function nextToReconcile(
 }
 
 // What a read of a held pull request found: merged (with its instant), closed without a merge, or open.
+// `repositoryId` is whose pull request was read: its row is dated, whatever name it is under. With none,
+// a row under the name that has no id is this change's; one known to be another repository's never is.
 export async function recordMergeState(
   db: Database,
   installationId: number,
   held: HeldPullRequest,
+  repositoryId: number | null,
   state: 'open' | 'closed',
   mergedAt: string | null,
   now: Date,
@@ -359,7 +448,10 @@ export async function recordMergeState(
   await db
     .prepare(
       'UPDATE claim_meter_prs SET merged_at = ?4, billing_month = ?5, closed_unmerged = ?6, ' +
-        `updated_at = ?7 WHERE ${KEY} AND merged_at IS NULL`,
+        'updated_at = ?7, repository_id = COALESCE(repository_id, ?8) ' +
+        'WHERE installation_id = ?1 AND pull_number = ?3 AND merged_at IS NULL AND (repository_id = ?8 ' +
+        'OR (repository = ?2 AND repository_id IS NULL AND NOT EXISTS (SELECT 1 FROM claim_meter_prs ' +
+        'WHERE installation_id = ?1 AND pull_number = ?3 AND repository_id = ?8)))',
     )
     .bind(
       installationId,
@@ -369,6 +461,7 @@ export async function recordMergeState(
       mergedAt === null ? null : billingMonth(mergedAt),
       mergedAt === null && state === 'closed' ? 1 : 0,
       now.toISOString(),
+      repositoryId,
     )
     .run();
 }

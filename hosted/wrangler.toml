@@ -50,5 +50,6 @@ enabled = true
 invocation_logs = false
 
 [triggers]
-# The retention and uninstall sweep, daily.
-crons = ["17 3 * * *"]
+# The retention and uninstall sweep, daily; and the automatic checks that are due, every five minutes
+# (AUTOMATIC_CRON in hosted/src/app.ts).
+crons = ["17 3 * * *", "*/5 * * * *"]

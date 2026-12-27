@@ -1,14 +1,15 @@
 // What the Worker writes to its logs (Workers Logs keeps it): an internal error's class and frames and
-// the sweep's counts, never a key, a report, a record or a repository's content. Held three ways: the
-// two log lines are tested with secrets in the error; every console call under hosted/src is one of
+// the counts of the sweep and of the automatic checks, never a key, a report, a record or a repository's content. Held three ways: the
+// error line is tested with secrets in the error; the other two hold counts; every console call under hosted/src is one of
 // them; and wrangler.toml keeps invocation logs and traces off.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { newApiKey } from '../scripts/issue-key.js';
-import { handle, internalErrorLine, sweepLine } from '../src/app.js';
+import { handle, sweepLine } from '../src/app.js';
 import type { Database } from '../src/env.js';
+import { internalErrorLine } from '../src/http.js';
 import {
   checkRequest,
   type Emulated,
@@ -24,7 +25,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.33', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.34', digest: { sha256: 'a'.repeat(64) } };
 
 let emulated: Emulated;
 beforeAll(async () => {
@@ -159,7 +160,10 @@ describe('the Worker’s log lines', () => {
     }
     expect(calls.sort()).toEqual([
       'app.ts: console.error(internalErrorLine(e)',
+      'app.ts: console.log(automaticLine(report)',
       'app.ts: console.log(sweepLine(report)',
+      'automatic.ts: console.error(internalErrorLine(e)',
+      'automatic.ts: console.error(internalErrorLine(e)',
     ]);
   });
 });

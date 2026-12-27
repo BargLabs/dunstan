@@ -18,8 +18,8 @@
 // `postToolUse` timestamp; git keeps whole seconds, truncated, so the window is
 // [floor(start), floor(end)] in seconds, both ends included. A commit amended or rebased away is
 // not on the branch, so the caller never lists it. A commit made outside every shell call of this
-// session is not named. What this does not show: a person who commits in the same second as one of
-// the agent's shell calls is counted as the session's.
+// session is not named. What this does not show: a person who commits while one of the agent's
+// shell calls is running, a long test run included, is counted as the session's.
 //
 // A pure function of the transcript's text, the roots and the commits: no git, no network and no
 // clock here. src/cli/session-log.ts reads git.
@@ -118,9 +118,20 @@ function relativePath(path: string, roots: readonly string[]): string | null {
   return null;
 }
 
+// A shell command that could make a commit on the branch: git, then one of the subcommands that write
+// commits. Read from the command's text here, on the agent's machine; the text is never written.
+export const COMMITTING = /\bgit\b[\s\S]*\b(?:commit|merge|rebase|cherry-pick|revert|am|pull)\b/;
+
+// `committingOnly`: a commit is named only when it falls inside a call whose command could have made
+// it (`COMMITTING`). `dunstan send` sets it for a sub-agent's transcript: several run at once, so a
+// commit one of them makes often falls inside another's long test run.
 export function trimTranscript(
   jsonl: string,
-  options: { roots: readonly string[]; commits: readonly BranchCommit[] },
+  options: {
+    roots: readonly string[];
+    commits: readonly BranchCommit[];
+    committingOnly?: boolean;
+  },
 ): TrimResult {
   const converted = convert(jsonl);
   let droppedPaths = 0;
@@ -162,7 +173,16 @@ export function trimTranscript(
     if (e.is_error !== undefined) out.is_error = e.is_error;
     return out;
   });
-  const commits = commitsInWindows(options.commits, shellWindows(timeline));
+  const committing = new Set(
+    converted.timeline
+      .filter((e) => COMMITTING.test(e.tool_input.command ?? ''))
+      .map((e) => e.tool_use_id),
+  );
+  const calls =
+    options.committingOnly === true
+      ? timeline.filter((e) => committing.has(e.tool_use_id))
+      : timeline;
+  const commits = commitsInWindows(options.commits, shellWindows(calls));
   return {
     log: {
       dunstanSessionLog: TRIMMED_FORM,

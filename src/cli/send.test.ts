@@ -20,17 +20,22 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { base64Forms, secretNeedles } from '../__tests__/fake-secrets.js';
 import { type TempRepo, type ToolCall, tempRepo, transcript } from '../__tests__/transcript.js';
+import { COMMITTING } from '../sessionlog/trim.js';
 import { main } from './main.js';
 import type { GhResult, GhRunner } from './output.js';
 import { HOSTED_ERROR_LINES } from './send.js';
 import {
+  type Branch,
   chooseSessions,
   defaultTranscriptFiles,
+  type FoundSession,
   findSessions,
   projectFolderName,
   SEND_LIMITS,
   type SendCandidate,
   type TranscriptFiles,
+  trimmed,
+  withSubagents,
 } from './send-sessions.js';
 
 const KEY = 'dk_FAKE-dunstan232-send-key-never-printed';
@@ -342,7 +347,7 @@ describe('dunstan send: one session, end to end against a server on loopback', (
         `    ${sha}`,
         `  size: ${logBytes.length} bytes`,
         `report: a fixed sentence that claims nothing (gh read the pull request's description, and it is empty)`,
-        "what leaves this machine: the repository and pull request named above, the report, and each session log listed: its session id, the harness and model names, each tool event's name, id and time, each written path inside the repository, each command's class and the commits git confirms it made. No prompt, answer, thinking, file content, tool output, command text or path outside the repository is in it. npx -y dunstan send --dry-run shows this and sends nothing.",
+        "what leaves this machine: the repository and pull request named above, the report, and each session log listed, with the sub-agents' work it counts: its session id, the harness and model names, each tool event's name, id and time, each written path inside the repository, each command's class and the commits git confirms it made. No prompt, answer, thinking, file content, tool output, command text or path outside the repository is in it. npx -y dunstan send --dry-run shows this and sends nothing.",
         `sending 1 session log, ${req.body.length} bytes, to ${h.url}`,
         '',
         'verdict: pass',
@@ -1034,6 +1039,208 @@ describe('dunstan send: which sessions', () => {
       '  sent because: named with --from; git confirms it made 1 commit on the branch\n',
     );
     expect(r.out).not.toContain('looked in');
+  });
+});
+
+// Writes a sub-agent's transcript where Claude Code keeps one: `<session>/subagents/`, beside the
+// session's own file. Its lines carry the session's id.
+function placeSubagent(f: Fixture, session: string, agent: string, text: string, cwd = f.repo.dir) {
+  const dir = join(f.projects, projectFolderName(cwd), session, 'subagents');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `agent-${agent}.jsonl`), text);
+}
+const shell = (at: string): ToolCall => {
+  const t = Date.parse(at);
+  return {
+    name: 'Bash',
+    input: { command: 'git commit -am x' },
+    start: new Date(t - 300).toISOString(),
+    end: new Date(t + 300).toISOString(),
+  };
+};
+// The calls of a session that only started a sub-agent.
+const STARTS_AGENT: ToolCall[] = [
+  {
+    name: 'Agent',
+    input: { prompt: 'do it' },
+    start: '2026-12-24T10:00:00Z',
+    end: '2026-12-24T10:00:01Z',
+  },
+];
+
+describe("dunstan send: a sub-agent's work (issue #236)", () => {
+  it('names the head commit a sub-agent made, in the log of the session it belongs to', async () => {
+    const f = fixture();
+    const cwd = f.repo.dir;
+    place(f, cwd, 'session-one', transcript('session-one', STARTS_AGENT, { cwd }));
+    f.repo.write('src/a.ts', 'export const a = 1;\n');
+    const sha = f.repo.commit('a', '2026-12-24T10:00:12Z');
+    const write: ToolCall = {
+      name: 'Write',
+      input: { file_path: join(cwd, 'src/a.ts'), content: 'SECRET-IN-A-SUB-AGENT' },
+      start: '2026-12-24T10:00:02Z',
+      end: '2026-12-24T10:00:03Z',
+    };
+    placeSubagent(
+      f,
+      'session-one',
+      'a1',
+      transcript('session-one', [write, shell('2026-12-24T10:00:12Z')], { cwd }),
+    );
+    pushed(f);
+    const h = await service((r) => checked(r));
+    const r = await send(f, [], { gh: gh({ head: sha }).run, url: h.url });
+
+    expect(r.err).toBe('');
+    const logs = decoded(sentBody(h));
+    expect(logs).toHaveLength(1);
+    expect(logs[0].sessionId).toBe('session-one');
+    expect(logs[0].affectedEntities).toEqual([{ gitCommit: sha }]);
+    expect(JSON.stringify(logs)).toContain('src/a.ts');
+    expect(JSON.stringify(logs)).not.toContain('SECRET-IN-A-SUB-AGENT');
+    expect(r.out).toContain('sub-agents: 1 file is in this log');
+    expect(r.out).toContain('git confirms it made 1 commit on the branch');
+  });
+
+  it('does not count a commit made while a sub-agent only ran its tests', async () => {
+    const f = fixture();
+    const { sha } = writeTestCommit(f);
+    const cwd = f.repo.dir;
+    const tests: ToolCall = {
+      name: 'Bash',
+      input: { command: 'pnpm test' },
+      start: '2026-12-24T10:00:02Z',
+      end: '2026-12-24T10:09:00Z',
+    };
+    placeSubagent(f, 'session-one', 'tester', transcript('session-one', [tests], { cwd }));
+    pushed(f);
+    const h = await service((r) => checked(r));
+    const r = await send(f, [], { gh: gh({ head: sha }).run, url: h.url });
+    expect(r.out).toContain('sub-agents: 0 files are in this log; 1 left out');
+  });
+
+  it.each([
+    ['git commit -m "x"', true],
+    ['cd src && git -C .. commit --amend --no-edit', true],
+    ['git rebase origin/main', true],
+    ['git cherry-pick abc', true],
+    ['git status', false],
+    ['pnpm test', false],
+    ['echo commit', false],
+    ['git push origin feature', false],
+  ])('the command %j could make a commit: %s', (command, could) => {
+    expect(COMMITTING.test(command)).toBe(could);
+  });
+
+  it('sends only the sub-agent files that made a commit or wrote a file the branch changes', async () => {
+    const f = fixture();
+    const { sha } = writeTestCommit(f);
+    const cwd = f.repo.dir;
+    const read: ToolCall = {
+      name: 'NotebookRead',
+      input: {},
+      start: '2026-12-24T10:00:02Z',
+      end: '2026-12-24T10:00:03Z',
+    };
+    placeSubagent(f, 'session-one', 'reader', transcript('session-one', [read], { cwd }));
+    pushed(f);
+    const h = await service((r) => checked(r));
+    const r = await send(f, [], { gh: gh({ head: sha }).run, url: h.url });
+    expect(JSON.stringify(decoded(sentBody(h)))).not.toContain('NotebookRead');
+    expect(r.out).toContain('sub-agents: 0 files are in this log; 1 left out');
+  });
+
+  it('leaves out a sub-agent file of another directory, of another session, or that is not JSON', async () => {
+    const f = fixture();
+    const { sha } = writeTestCommit(f);
+    const at = shell('2026-12-24T10:00:12Z');
+    placeSubagent(
+      f,
+      'session-one',
+      'elsewhere',
+      transcript('session-one', [{ ...at, name: 'Bash' }], { cwd: temp('dunstan-other-') }),
+    );
+    placeSubagent(
+      f,
+      'session-one',
+      'stranger',
+      transcript('session-two', [at], { cwd: f.repo.dir }),
+    );
+    placeSubagent(f, 'session-one', 'broken', 'not json\n');
+    pushed(f);
+    const h = await service((r) => checked(r));
+    const r = await send(f, [], { gh: gh({ head: sha }).run, url: h.url });
+    const [log] = decoded(sentBody(h));
+    // The session's own events only: three calls, each with its result.
+    expect(log.timeline).toHaveLength(6);
+    expect(r.out).toContain('sub-agents: 0 files are in this log; 3 left out');
+  });
+
+  it('reads the paths of a sub-agent whose own worktree is gone relative to that worktree', async () => {
+    const f = fixture();
+    const cwd = f.repo.dir;
+    const gone = join(cwd, '.claude/worktrees/agent-a1');
+    place(f, cwd, 'session-one', transcript('session-one', STARTS_AGENT, { cwd }));
+    f.repo.write('src/a.ts', 'export const a = 1;\n');
+    const sha = f.repo.commit('a', '2026-12-24T10:00:12Z');
+    const write: ToolCall = {
+      name: 'Write',
+      input: { file_path: join(gone, 'src/a.ts'), content: 'x' },
+      start: '2026-12-24T10:00:02Z',
+      end: '2026-12-24T10:00:03Z',
+    };
+    placeSubagent(
+      f,
+      'session-one',
+      'a1',
+      transcript('session-one', [write, shell('2026-12-24T10:00:12Z')], { cwd: gone }),
+    );
+    pushed(f);
+    const h = await service((r) => checked(r));
+    await send(f, [], { gh: gh({ head: sha }).run, url: h.url });
+    const sent = JSON.stringify(decoded(sentBody(h)));
+    expect(sent).toContain('"file_path":"src/a.ts"');
+    expect(sent).not.toContain('worktrees');
+  });
+
+  it('--from reads the sub-agent files beside the transcript it names', async () => {
+    const f = fixture();
+    const cwd = f.repo.dir;
+    const file = place(f, cwd, 'session-one', transcript('session-one', STARTS_AGENT, { cwd }));
+    f.repo.write('src/a.ts', 'export const a = 1;\n');
+    const sha = f.repo.commit('a', '2026-12-24T10:00:12Z');
+    placeSubagent(
+      f,
+      'session-one',
+      'a1',
+      transcript('session-one', [shell('2026-12-24T10:00:12Z')], { cwd }),
+    );
+    pushed(f);
+    const h = await service((r) => checked(r));
+    await send(f, ['--from', file], { gh: gh({ head: sha }).run, url: h.url });
+    expect(decoded(sentBody(h))[0].affectedEntities).toEqual([{ gitCommit: sha }]);
+  });
+
+  it('a sub-agent file that would take the log over the limit is left out, and the session still goes', () => {
+    const at = '2026-12-24T10:00:12Z';
+    const branch: Branch = {
+      commits: [{ sha: 'a'.repeat(40), committerTime: Date.parse(at) / 1000 }],
+      startTime: Date.parse('2026-12-24T09:00:00Z') / 1000,
+      files: new Set(['src/a.ts']),
+      isGone: () => false,
+    };
+    const session = (calls: ToolCall[]) =>
+      trimmed(transcript('session-one', calls, { cwd: '/r' }), ['/r'], branch) as FoundSession;
+    const big = session([
+      shell(at),
+      ...Array.from({ length: 12000 }, () => ({ ...shell(at), start: at, end: at })),
+    ]);
+    expect(big.log.length).toBeLessThan(SEND_LIMITS.logBytes * 2);
+    const main = session([shell(at), ...Array.from({ length: 4000 }, () => shell(at))]);
+    expect(main.log.length).toBeLessThan(SEND_LIMITS.logBytes);
+    const merged = withSubagents(main, [big, session([shell(at)])], branch);
+    expect(merged.log.length).toBeLessThanOrEqual(SEND_LIMITS.logBytes);
+    expect(merged.subagents).toEqual({ sent: 1, leftOut: 0, tooLarge: 1 });
   });
 });
 

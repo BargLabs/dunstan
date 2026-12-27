@@ -259,8 +259,8 @@ It names a commit only when git confirms it: each commit between the merge base 
 committer time falls inside one of the session's shell calls, from the call's start to its result,
 to the whole second git keeps. A commit amended or rebased away is not on the branch, so it is not
 named, and a commit you make yourself outside the agent's shell calls is not named either. Two
-things it cannot tell: a commit you make in the same second as one of the agent's shell calls is
-counted as the session's, and so is every commit a rebase run inside a shell call rewrites.
+things it cannot tell: a commit you make while one of the agent's shell calls is running, a long
+test run included, is counted as the session's, and so is every commit a rebase run inside a shell call rewrites.
 
 One transcript gives one log. For several sessions, run `dunstan session-log` once per transcript
 and give every log to `dunstan check`, with `--session-log` once each. Each session names the

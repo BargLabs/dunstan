@@ -1,5 +1,5 @@
 // The GitHub App as docs/hosted.md states it ("Contents: read"): read-only permissions, exactly
-// these, no event subscriptions; every installation token asks for the same set; and the Contents:
+// these, one event subscription; every installation token asks for the same set; and the Contents:
 // read caveat is stated on the install page and in docs/hosted.md.
 
 import { readFileSync } from 'node:fs';
@@ -29,8 +29,8 @@ describe('the GitHub App manifest', () => {
     expect(READ_PERMISSIONS).toEqual(manifest.default_permissions);
   });
 
-  it('subscribes to no events (installation events are always delivered to an App)', () => {
-    expect(manifest.default_events).toEqual([]);
+  it('subscribes to pull_request alone, for automatic records (installation events always arrive)', () => {
+    expect(manifest.default_events).toEqual(['pull_request']);
   });
 
   it('states the Contents: read caveat on the install page', () => {

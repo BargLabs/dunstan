@@ -58,4 +58,30 @@ describe('the GitHub App', () => {
     expect(sent).toEqual({ repositories: ['example-repo'], permissions: READ_PERMISSIONS });
     expect(network.requests[0]?.authorization).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
   });
+
+  it('asked by id, gives the name GitHub has now, and nothing for an answer about another', async () => {
+    let sent: unknown;
+    const ask = (id: number, repositories?: unknown) =>
+      installationToken(
+        new GuardedTransport((async (_: string, init?: RequestInit) => {
+          sent = JSON.parse(String(init?.body));
+          return Response.json({ token: 't', repositories }, { status: 201 });
+        }) as typeof fetch),
+        { appId: '1', privateKey: key.privateKey },
+        INSTALLATION,
+        id,
+        NOW,
+      );
+    const renamed = { id: 7, full_name: 'example-org/renamed' };
+    expect(await ask(7, [renamed])).toEqual({
+      ok: true,
+      token: 't',
+      repository: 'example-org/renamed',
+    });
+    expect(sent).toEqual({ repository_ids: [7], permissions: READ_PERMISSIONS });
+    expect(await ask(7)).toEqual({ ok: true, token: 't' });
+    for (const other of [null, [], [{ ...renamed, id: 8 }], [renamed, renamed], [{ id: 7 }]]) {
+      expect(await ask(7, other)).toEqual({ ok: false, status: 502 });
+    }
+  });
 });

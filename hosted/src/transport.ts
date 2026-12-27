@@ -275,10 +275,49 @@ function bodyText(body: RequestInit['body']): string | undefined {
   throw new RouteRefused('only a string request body is allowed');
 }
 
+// GraphQL errors that answer the question asked. Any other (a limit, a timeout, an error with no type)
+// is GitHub failing to answer it.
+const GRAPHQL_ANSWERS: ReadonlySet<unknown> = new Set([
+  'NOT_FOUND',
+  'FORBIDDEN',
+  'INSUFFICIENT_SCOPES',
+]);
+
+// Whether GitHub's answer is a passing fault rather than an answer: it erred, it limited the rate, or it
+// refused a token it had just issued. A 403 is a limit by the reader's rule (src/evidence/http.ts,
+// retryWaitMs) or by its message, since a secondary limit can come with neither header; any other 403
+// is GitHub's answer. GraphQL answers its limits and errors with 200. The body is read from a copy, and
+// only of a 403 or a GraphQL answer.
+async function passingFault(response: Response, url: URL): Promise<boolean> {
+  const { status, headers } = response;
+  if (status >= 500 || status === 429 || status === 401) return true;
+  if (status === 403) {
+    if (headers.get('x-ratelimit-remaining') === '0' || headers.has('retry-after')) return true;
+    return /rate limit/i.test(await response.clone().text());
+  }
+  if (status !== 200 || url.pathname !== '/graphql') return false;
+  let answer: unknown;
+  try {
+    answer = await response.clone().json();
+  } catch {
+    return true;
+  }
+  const { data, errors } = (answer ?? {}) as { data?: unknown; errors?: unknown };
+  // Neither: not a GraphQL answer, but a message such as a limit's.
+  if (data === undefined && errors === undefined) return true;
+  return (
+    Array.isArray(errors) &&
+    errors.some((e) => !GRAPHQL_ANSWERS.has((e as { type?: unknown } | null)?.type))
+  );
+}
+
 export class GuardedTransport {
   // Every refusal, so the caller can fail the request even when a reader would have recorded the
   // refusal as an unreadable source.
   readonly refused: string[] = [];
+  // The requests whose last answer was a passing fault, or that got none. A later answer to the same
+  // request takes it out, so what is left is what a finished check could not read for that reason.
+  readonly #faults = new Set<string>();
   readonly #network: typeof fetch;
   readonly #sleep: (ms: number) => Promise<void>;
 
@@ -303,6 +342,14 @@ export class GuardedTransport {
     throw e;
   }
 
+  get faults(): number {
+    return this.#faults.size;
+  }
+
+  forgetFaults(): void {
+    this.#faults.clear();
+  }
+
   readonly fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     if (input instanceof Request) this.#refuse(new RouteRefused('pass a URL, not a Request'));
     let route: Route;
@@ -315,6 +362,8 @@ export class GuardedTransport {
     } catch (e) {
       this.#refuse(e);
     }
+    const asked = `${method} ${url.href} ${bodyText(init?.body) ?? ''}`;
+    this.#faults.add(asked);
     let response = await this.#network(url.href, { ...init, method, redirect: 'manual' });
     for (let hop = 0; route.redirectsTo !== undefined && isRedirect(response.status); hop++) {
       const location = response.headers.get('location');
@@ -332,6 +381,7 @@ export class GuardedTransport {
           ? await this.#network(next.href, { ...init, method, redirect: 'manual' })
           : await this.#network(next.href, { method: 'GET', redirect: 'manual' });
     }
+    if (!(await passingFault(response, url))) this.#faults.delete(asked);
     return response;
   }) as typeof fetch;
 }

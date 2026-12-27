@@ -70,6 +70,7 @@ import {
   recordCheckedClaim,
   recordMergeState,
   releaseLease,
+  settleChange,
   upsertLedger,
 } from './meter.js';
 import {
@@ -128,6 +129,9 @@ export interface Deps {
   // The platform fetch, handed only to the guarded transport.
   network: typeof fetch;
   now: () => Date;
+  // Runs work behind the answer (the Worker's waitUntil). Absent, a queued automatic check waits for
+  // the cron.
+  later?: (work: Promise<unknown>) => void;
   // The reader's backoff between retries; tests make it immediate.
   sleep?: (ms: number) => Promise<void>;
   // Tests stand a fixture's evidence in for GitHub, as the CLI's parity tests do. In the Worker
@@ -453,14 +457,43 @@ export function rerunOfStored(
 }
 
 // The installation's way into one repository: the guarded transport and a token for that repository.
-interface Opened {
+export interface Opened {
   transport: GuardedTransport;
   token: string;
   installation: Installation;
 }
 
+async function mint(
+  env: Env,
+  deps: Deps,
+  installation: Installation,
+  target: string | number,
+  called: string,
+  transport: GuardedTransport,
+) {
+  const token = await installationToken(
+    transport,
+    { appId: env.GITHUB_APP_ID, privateKey: env.GITHUB_APP_PRIVATE_KEY },
+    installation.id,
+    target,
+    deps.now(),
+  );
+  if (!token.ok) {
+    // 404 and 422: the repository is not in the installation; 401 and 403: the App or the
+    // installation cannot be used.
+    if (token.status === 404 || token.status === 422) {
+      throw new HttpError(404, 'not_readable', `the installation cannot read ${called}`);
+    }
+    if (token.status === 401 || token.status === 403) {
+      throw new HttpError(403, 'installation_unavailable', 'the installation cannot be used');
+    }
+    throw new HttpError(502, 'github_error', `GitHub answered ${token.status} for a token`);
+  }
+  return token;
+}
+
 // Mints an installation token for `repository`, which must belong to the installation's account.
-async function openRepository(
+export async function openRepository(
   env: Env,
   deps: Deps,
   installation: Installation,
@@ -472,32 +505,36 @@ async function openRepository(
   if (owner.toLowerCase() !== installation.account.toLowerCase()) {
     throw new HttpError(404, 'not_readable', `the installation cannot read ${repository}`);
   }
-  const token = await installationToken(
-    transport,
-    { appId: env.GITHUB_APP_ID, privateKey: env.GITHUB_APP_PRIVATE_KEY },
-    installation.id,
-    name,
-    deps.now(),
-  );
-  if (!token.ok) {
-    // 404 and 422: the repository is not in the installation; 401 and 403: the App or the
-    // installation cannot be used.
-    if (token.status === 404 || token.status === 422) {
-      throw new HttpError(404, 'not_readable', `the installation cannot read ${repository}`);
-    }
-    if (token.status === 401 || token.status === 403) {
-      throw new HttpError(403, 'installation_unavailable', 'the installation cannot be used');
-    }
-    throw new HttpError(502, 'github_error', `GitHub answered ${token.status} for a token`);
-  }
-  return { transport, token: token.token, installation };
+  const { token } = await mint(env, deps, installation, name, repository, transport);
+  return { transport, token, installation };
 }
+
+// The same for a repository known by its id, and the name GitHub has for it now, or `lastName` when its
+// answer gives none. The caller compares the id of what it then reads.
+export async function openRepositoryById(
+  env: Env,
+  deps: Deps,
+  installation: Installation,
+  repositoryId: number,
+  lastName: string,
+): Promise<Opened & { repository: string }> {
+  const transport = new GuardedTransport(deps.network, deps.sleep);
+  const minted = await mint(env, deps, installation, repositoryId, `${repositoryId}`, transport);
+  const { token, repository = lastName } = minted;
+  if (!REPOSITORY.test(repository)) {
+    throw new HttpError(502, 'github_error', 'GitHub gave no name for the repository');
+  }
+  return { transport, token, installation, repository };
+}
+
+const AUTOMATIC_WAIT_MS = 5_000;
 
 async function runCheck(
   env: Env,
   deps: Deps,
   opened: Opened,
   request: CheckRequest,
+  automatic: boolean,
 ): Promise<DunstanRecord> {
   const { repository, pullRequest: number } = request;
   const { transport } = opened;
@@ -509,6 +546,7 @@ async function runCheck(
     warn: () => {},
     maxArchiveBytes: WORKER_ARCHIVE_BYTES,
     maxEntryBytes: WORKER_ENTRY_BYTES,
+    ...(automatic ? { maxWaitMs: AUTOMATIC_WAIT_MS } : {}),
   });
   const readers = deps.readers?.(client) ?? githubReaders(client);
   const signing = parseOpenSshPrivateKey(env.RECORD_SIGNING_KEY);
@@ -647,7 +685,8 @@ async function reconcile(env: Env, deps: Deps, opened: Opened, now: Date): Promi
       if (read.status !== 404 && read.status !== 403) failed = true;
       continue;
     }
-    await recordMergeState(env.DB, installation.id, pr, read.facts.state, read.facts.mergedAt, now);
+    const { state, mergedAt, repositoryId = null } = read.facts;
+    await recordMergeState(env.DB, installation.id, pr, repositoryId, state, mergedAt, now);
   }
   return failed;
 }
@@ -719,13 +758,49 @@ export async function handleCheck(request: Request, env: Env, deps: Deps): Promi
     if (selection.excluded) return skipped('excluded', selection);
     if (selection.signals.length === 0) return skipped('no_selection_signal', selection);
   }
+  return checkSelected(env, deps, opened, parsed, facts, selection, plan);
+}
+
+// Checks a pull request the caller has selected: takes a Free slot, runs the checker, writes the
+// ledger, stores the signed record and answers it. handleCheck and the automatic check
+// (automatic.ts) both end here, so the two make the same record under the same limits.
+//
+// `automatic`: a check nobody is waiting for. It does not sit out a limit, which would hold up the jobs
+// behind it and outlast a Free slot's lease. With tries left it makes no record while GitHub's fault,
+// and not its answer, is why something was not read: nobody is there to see such a record and check again.
+export async function checkSelected(
+  env: Env,
+  deps: Deps,
+  opened: Opened,
+  parsed: CheckRequest,
+  facts: PullRequestFacts | null,
+  selection: Selection,
+  plan: EffectivePlan,
+  automatic?: { triesLeft: boolean },
+): Promise<Response> {
+  const { installation } = opened;
   const meterRepository = (facts?.repository ?? parsed.repository).toLowerCase();
+  const repositoryId = facts?.repositoryId ?? null;
+  // Before the slot: a change checked under an earlier name has one.
+  if (repositoryId !== null) {
+    await settleChange(env.DB, {
+      installationId: installation.id,
+      repositoryId,
+      repository: meterRepository,
+      pullNumber: parsed.pullRequest,
+      mergedAt: facts?.mergedAt ?? null,
+    });
+  }
   const lease =
     plan === 'free' ? await admit(env, deps, opened, meterRepository, parsed.pullRequest) : null;
 
   let finalized = false;
   try {
-    const record = await runCheck(env, deps, opened, parsed);
+    opened.transport.forgetFaults();
+    const record = await runCheck(env, deps, opened, parsed, automatic !== undefined);
+    if (automatic?.triesLeft && opened.transport.faults > 0) {
+      throw new HttpError(503, 'evidence_unavailable', 'GitHub did not answer every read');
+    }
     const bytes = serializeRecord(record);
     const signature = await signSsh(
       utf8.encode(bytes),
@@ -735,10 +810,13 @@ export async function handleCheck(request: Request, env: Env, deps: Deps): Promi
     const id = sha256Hex(utf8.encode(bytes));
 
     // The ledger is written before the record is stored or returned.
-    const mergedAt = facts?.mergedAt ?? null;
+    // From the record, not the read before it: a change that merges while it is checked is checked again,
+    // and the notice of that merge found no row to date.
+    const mergedAt = facts === null ? null : record.predicate.evidence.pullRequest.mergedAt;
     const entry: LedgerEntry = {
       installationId: installation.id,
       repository: meterRepository,
+      repositoryId,
       pullNumber: parsed.pullRequest,
       recordId: id,
       hasCheckedClaim: recordCheckedClaim(record),

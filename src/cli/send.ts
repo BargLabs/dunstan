@@ -40,12 +40,15 @@ import {
   type Branch,
   chooseSessions,
   type Discovery,
+  defaultTranscriptFiles,
   type FoundSession,
   findSessions,
   type LeftOut,
   projectFolderName,
   SEND_LIMITS,
+  subagentsOf,
   trimmed,
+  withSubagents,
 } from './send-sessions.js';
 import { branchCommits } from './session-log.js';
 
@@ -99,7 +102,7 @@ const SKIPPED: Readonly<Record<string, string>> = {
     'the pull request carries the label do not check, so the service made no record and counted nothing.',
 };
 
-const WHAT_LEAVES = `what leaves this machine: the repository and pull request named above, the report, and each session log listed: its session id, the harness and model names, each tool event's name, id and time, each written path inside the repository, each command's class and the commits git confirms it made. No prompt, answer, thinking, file content, tool output, command text or path outside the repository is in it. ${SEND} --dry-run shows this and sends nothing.`;
+const WHAT_LEAVES = `what leaves this machine: the repository and pull request named above, the report, and each session log listed, with the sub-agents' work it counts: its session id, the harness and model names, each tool event's name, id and time, each written path inside the repository, each command's class and the commits git confirms it made. No prompt, answer, thinking, file content, tool output, command text or path outside the repository is in it. ${SEND} --dry-run shows this and sends nothing.`;
 
 type Verdict = 'pass' | 'fail' | 'unverifiable';
 const VERDICTS: readonly string[] = ['pass', 'fail', 'unverifiable'];
@@ -276,6 +279,21 @@ function sentBecause(s: FoundSession, viaFrom: boolean): string {
   return viaFrom ? `named with --from; ${because}` : because;
 }
 
+function subagentLine(s: FoundSession): string[] {
+  if (s.subagents === undefined) return [];
+  const { sent, leftOut, tooLarge } = s.subagents;
+  const parts = [`${plural(sent, 'file')} ${sent === 1 ? 'is' : 'are'} in this log`];
+  if (leftOut > 0) {
+    parts.push(
+      `${leftOut} left out (no commit on the branch and no file it changes, or not this session's work in this repository)`,
+    );
+  }
+  if (tooLarge > 0) {
+    parts.push(`${tooLarge} left out (the log would be over ${SEND_LIMITS.logBytes} bytes)`);
+  }
+  return [`  sub-agents: ${parts.join('; ')}`];
+}
+
 function sessionLines(s: FoundSession, viaFrom: boolean): string[] {
   const classes = s.commandsByClass.map(([c, n]) => `${c} ${n}`).join(', ');
   const commands =
@@ -287,6 +305,7 @@ function sessionLines(s: FoundSession, viaFrom: boolean): string[] {
     ...(s.goneFolder === null
       ? []
       : [`  worked in ${printable(s.goneFolder)}, which is gone; its paths are read from there`]),
+    ...subagentLine(s),
     `  paths outside the repository, dropped: ${s.result.droppedPaths}`,
     `  commits named: ${s.result.commits.length}`,
     ...s.result.commits.map((c) => `    ${c}`),
@@ -320,7 +339,7 @@ function discoveryNotes(d: Discovery): string[] {
   }
   if (d.notRead > 0) {
     notes.push(
-      `not read: ${plural(d.notRead, 'sub-agent file')} (agent-*.jsonl); only session transcripts are sent`,
+      `not read: ${plural(d.notRead, 'sub-agent file')} (agent-*.jsonl) outside a session's own folder`,
     );
   }
   return notes;
@@ -501,6 +520,10 @@ export async function send(args: string[], io: CliIo): Promise<number> {
       let s: FoundSession | null;
       try {
         s = trimmed(text, roots, branch, workingDirectories(text));
+        if (s !== null) {
+          const agents = subagentsOf(defaultTranscriptFiles, file, s.sessionId, roots, branch);
+          s = withSubagents(s, agents.found, branch, agents.leftOut);
+        }
       } catch (e) {
         throw new UsageError(`--from ${file}: ${(e as Error).message}`);
       }
