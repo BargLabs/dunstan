@@ -31,7 +31,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.33', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.34', digest: { sha256: 'a'.repeat(64) } };
 // 4 Oct 2026: the billing month is 2026-10.
 const NOW = new Date('2026-10-04T12:00:00Z');
 const MONTH = '2026-10';
@@ -355,16 +355,39 @@ describe('the 20-change Free cap', () => {
     expect(await ledger()).toMatchObject({ record_count: 2, has_checked_claim: 1 });
   });
 
-  it('frees a held slot whose pull request merged in an earlier month, found by reconciliation', async () => {
+  it.each([
+    ['with no repository id', null],
+    ["with the repository's id", 1296269],
+  ])(
+    'frees a held slot, in a row %s, whose pull request merged in an earlier month, found by reconciliation',
+    async (_, id) => {
+      for (let n = 1; n <= 19; n += 1) await seed(n, { mergedAt: '2026-10-02T00:00:00Z' });
+      await seed(600);
+      await emulated.env.DB.prepare(
+        'UPDATE claim_meter_prs SET repository_id = ? WHERE pull_number = 600',
+      )
+        .bind(id)
+        .run();
+      const d = deps(github({}, { 600: otherPull(600, 'closed', '2026-09-30T23:00:00Z') }));
+      const r = await check(await key(), d);
+      expect(r.status).toBe(200);
+      expect(await ledger(600)).toMatchObject({
+        merged_at: '2026-09-30T23:00:00Z',
+        billing_month: '2026-09',
+      });
+    },
+  );
+
+  it("does not date a held change from another repository's pull request under the name", async () => {
     for (let n = 1; n <= 19; n += 1) await seed(n, { mergedAt: '2026-10-02T00:00:00Z' });
-    await seed(600);
-    const d = deps(github({}, { 600: otherPull(600, 'closed', '2026-09-30T23:00:00Z') }));
-    const r = await check(await key(), d);
-    expect(r.status).toBe(200);
-    expect(await ledger(600)).toMatchObject({
-      merged_at: '2026-09-30T23:00:00Z',
-      billing_month: '2026-09',
-    });
+    await seed(50);
+    await emulated.env.DB.prepare(
+      'UPDATE claim_meter_prs SET repository_id = 7 WHERE pull_number = 50',
+    ).run();
+    const d = deps(github({}, { 50: otherPull(50, 'closed', '2026-09-30T23:59:59Z') }));
+    expect((await check(await key(), d)).status).toBe(402);
+    expect(d.requests.some((q) => q.url.endsWith('/pulls/50'))).toBe(true);
+    expect(await ledger(50)).toMatchObject({ repository_id: 7, merged_at: null });
   });
 
   it('answers 503 when a held pull request cannot be read and the allowance stays full', async () => {
@@ -442,6 +465,7 @@ describe('the 20-change Free cap', () => {
     const entry: LedgerEntry = {
       installationId: INSTALLATION,
       repository: REPO_KEY,
+      repositoryId: null,
       pullNumber: 900,
       recordId: 'f'.repeat(64),
       hasCheckedClaim: true,
@@ -451,6 +475,11 @@ describe('the 20-change Free cap', () => {
       closedUnmerged: false,
     };
     expect(await finalizeLedger(db, entry, 'first', later)).toBe(false);
+    // Uninstalled while it ran: the lease goes, and nothing is published.
+    await db.prepare('UPDATE installations SET deleting = 1').run();
+    expect(await acquireLease(db, INSTALLATION, REPO_KEY, 901, 'gone', later)).toBe(true);
+    expect(await finalizeLedger(db, { ...entry, pullNumber: 901 }, 'gone', later)).toBe(false);
+    await db.prepare('UPDATE installations SET deleting = 0').run();
     expect(await ledger(900)).toBeNull();
     expect(await leases()).toBe(1);
     expect(await finalizeLedger(db, entry, 'second', later)).toBe(true);

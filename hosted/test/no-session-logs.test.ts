@@ -3,7 +3,7 @@
 // hosted check wrote before session logs were accepted. golden/no-session-logs.json holds, for each
 // request, the SHA-256 of all four, written by this test (DUNSTAN_WRITE_HOSTED_GOLDEN=1) at
 // origin/main 625b7fd, before any hosted code changed, and rewritten for checkers 0.1.29 (#213),
-// 0.1.30, 0.1.31, 0.1.32 and 0.1.33, each after verifying the prior version matched every golden digest: the version is the only change.
+// 0.1.30, 0.1.31, 0.1.32, 0.1.33 and 0.1.34, each after verifying the prior version matched every golden digest: the version is the only change.
 // Since #215 the answer's expiresAt runs from the stored object's
 // `uploaded`, which the R2 emulator stamps by the wall clock: each trace pins it to that object and
 // writes it as EXPIRES_AT. The digests were rewritten once for that, after main's code (625b7fd's
@@ -12,7 +12,8 @@
 // hosted/agent-accounts.json, so a skipped answer's signalsRead lists agent_account: the
 // scenario/free digest was rewritten once for that, after a trace of main and #207's code showed its
 // response's signalsRead was the only difference (status, stored objects, ledger and leases the
-// same), and every other digest unchanged. The signing key is made afresh for each run,
+// same), and every other digest unchanged. The ledger's repository_id (migration 0006) is left out of
+// the trace, so no digest changed for it: automatic.test.ts covers it. The signing key is made afresh for each run,
 // so its fingerprint, the record id that follows from it and the signature are written in a fixed
 // form before hashing; the clock is fixed.
 
@@ -40,7 +41,7 @@ import {
 } from './support.js';
 
 const GOLDEN = new URL('golden/no-session-logs.json', import.meta.url);
-const CHECKER = { name: 'dunstan', version: '0.1.33', digest: { sha256: 'd'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.34', digest: { sha256: 'd'.repeat(64) } };
 const NOW = new Date('2026-10-04T12:00:00Z');
 const cases = [...loadCases('controls'), ...loadCases('planted')];
 
@@ -65,7 +66,7 @@ const seen: Record<string, string> = {};
 
 async function rows(table: string): Promise<unknown[]> {
   const all = await emulated.env.DB.prepare(`SELECT * FROM ${table} ORDER BY 1, 2, 3`).all();
-  return all.results;
+  return (all.results as Record<string, unknown>[]).map(({ repository_id: _, ...row }) => row);
 }
 
 async function clear(): Promise<void> {

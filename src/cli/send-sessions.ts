@@ -20,8 +20,12 @@
 // made at least one commit on the branch, or when it wrote a file the branch changes after the commit
 // the branch starts from and no later than the branch's last commit (by committer time, whole
 // seconds, both ends included): so the session is sent when a person made the commit by hand.
-// Subfolders and `agent-*.jsonl` files are not read. Claude Code keeps a sub-agent's work in
-// `<session>/subagents/agent-*.jsonl`, so a commit a sub-agent made is not named (issue #236).
+//
+// Claude Code keeps a sub-agent's work in files of its own, `<session>/subagents/agent-*.jsonl`,
+// whose lines carry the session's id. They are read for a session of this repository, under the same
+// rules (`subagentsOf`), and one that made a commit on the branch, or wrote a file it changes, is
+// added to that session's log (`withSubagents`, issue #236): one log per session. No other subfolder
+// is read, nor an `agent-*.jsonl` file beside the transcripts, which names no session's folder.
 //
 // An agent's worktree kept inside the repository may be gone by the time of the send. Git then no
 // longer lists it, but the transcript still names it, so a working directory inside the repository
@@ -31,7 +35,7 @@
 // Nothing here writes to disk or reads the network.
 
 import { closeSync, openSync, readdirSync, readSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { RULES } from '../sessionlog/extract.js';
 import { type BranchCommit, type TrimResult, trimTranscript } from '../sessionlog/trim.js';
 
@@ -105,9 +109,13 @@ export interface FoundSession extends SendCandidate {
   repoWrites: number;
   // The files the branch changes that it wrote between the branch's start and its last commit.
   branchWrites: number;
+  branchPaths: ReadonlySet<string>;
   // A folder of the agent's that is gone, which the session's paths were read relative to.
   goneFolder: string | null;
   commandsByClass: [string, number][];
+  // The session's sub-agent files: in the log, left out, and left out because the log would be over
+  // the limit. Absent when the session has none.
+  subagents?: { sent: number; leftOut: number; tooLarge: number };
 }
 
 export interface Discovery {
@@ -209,6 +217,9 @@ function goneFolders(cwds: readonly string[], roots: readonly string[], branch: 
   return gone.filter((c) => !gone.some((o) => o !== c && c.startsWith(`${o}${sep}`)));
 }
 
+const encodeLog = (log: TrimResult['log']) =>
+  new TextEncoder().encode(`${JSON.stringify(log, null, 2)}\n`);
+
 const writtenPath = (e: TrimResult['log']['timeline'][number]): string | undefined =>
   e.event === 'preToolUse' && e.tool_name !== null && ADAPTER.writeTools.includes(e.tool_name)
     ? ADAPTER.pathFields.map((f) => e.tool_input[f]).find((p) => p !== undefined)
@@ -220,14 +231,19 @@ export function trimmed(
   roots: readonly string[],
   branch: Branch,
   cwds: readonly string[] = [],
+  committingOnly = false,
 ): FoundSession | null {
   const { commits } = branch;
   const onBranch = (r: TrimResult) =>
     r.log.timeline.filter((e) => branch.files.has(writtenPath(e) ?? '')).length;
-  let result = trimTranscript(text, { roots, commits });
+  let result = trimTranscript(text, { roots, commits, committingOnly });
   let goneFolder: string | null = null;
   for (const folder of goneFolders(cwds, roots, branch)) {
-    const again = trimTranscript(text, { roots: [folder, ...roots], commits });
+    const again = trimTranscript(text, {
+      roots: [folder, ...roots],
+      commits,
+      committingOnly,
+    });
     if (onBranch(again) > onBranch(result)) {
       result = again;
       goneFolder = folder;
@@ -254,18 +270,120 @@ export function trimmed(
       branchPaths.add(path);
     }
   }
-  const log = new TextEncoder().encode(`${JSON.stringify(result.log, null, 2)}\n`);
   return {
     sessionId: id,
     uri: `session-${safeId(id)}.json`,
-    log,
+    log: encodeLog(result.log),
     reason: result.commits.length > 0 ? 'commits' : 'writes',
     newest,
     result,
     repoWrites,
     branchWrites: branchPaths.size,
+    branchPaths,
     goneFolder,
     commandsByClass: [...classes.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  };
+}
+
+const matters = (s: FoundSession) => s.reason === 'commits' || s.branchWrites > 0;
+
+// The sub-agent files of the session whose transcript is at `path`, each trimmed on its own, so a
+// sub-agent that worked in a worktree of its own keeps its paths. Left out, and counted: one whose
+// first working directory is outside the roots, one that names no working directory or another
+// session, one that is not a transcript, and one that made no commit on the branch and wrote no file
+// it changes. A commit counts as a sub-agent's only inside a call whose command could have made it
+// (`COMMITTING`), which is stricter than for the session itself: sub-agents run side by side.
+export function subagentsOf(
+  files: TranscriptFiles,
+  path: string,
+  sessionId: string,
+  roots: readonly string[],
+  branch: Branch,
+): { found: FoundSession[]; leftOut: number } {
+  const dir = join(dirname(path), basename(path, '.jsonl'), 'subagents');
+  const names = (files.list(dir) ?? [])
+    .filter((e) => e.file && e.name.startsWith('agent-') && e.name.endsWith('.jsonl'))
+    .map((e) => e.name)
+    .sort();
+  const found: FoundSession[] = [];
+  let leftOut = 0;
+  for (const name of names) {
+    let agent: FoundSession | null = null;
+    const read = readOwnTranscript(files, join(dir, name), roots);
+    if (read.status === 'ok') {
+      try {
+        agent = trimmed(read.text, roots, branch, read.cwds, true);
+      } catch {
+        // Not a transcript the converter reads: left out below.
+      }
+    }
+    if (agent !== null && agent.sessionId === sessionId && matters(agent)) found.push(agent);
+    else leftOut++;
+  }
+  return { found, leftOut };
+}
+
+// The session with its sub-agents' work in its log: their events after its own, and the commits of
+// all of them in the branch's order. Those that named commits are added first, then the newest; one
+// that would take the log over SEND_LIMITS.logBytes is left out, so a session that could be sent
+// alone is still sent.
+export function withSubagents(
+  session: FoundSession,
+  agents: readonly FoundSession[],
+  branch: Branch,
+  leftOut = 0,
+): FoundSession {
+  if (agents.length === 0 && leftOut === 0) return session;
+  const rank = (s: FoundSession) => (s.reason === 'commits' ? 0 : 1);
+  const ordered = [...agents].sort((a, b) => rank(a) - rank(b) || b.newest - a.newest);
+  let merged = session;
+  let sent = 0;
+  let tooLarge = 0;
+  for (const agent of ordered) {
+    const next = joined(merged, agent, branch);
+    if (next.log.length > SEND_LIMITS.logBytes) {
+      tooLarge++;
+      continue;
+    }
+    merged = next;
+    sent++;
+  }
+  return { ...merged, subagents: { sent, leftOut, tooLarge } };
+}
+
+function joined(a: FoundSession, b: FoundSession, branch: Branch): FoundSession {
+  const named = new Set([...a.result.commits, ...b.result.commits]);
+  const commits = branch.commits.map((c) => c.sha).filter((sha) => named.has(sha));
+  const models = [...a.result.log.provider.models];
+  for (const m of b.result.log.provider.models) {
+    if (!models.some((have) => have.name === m.name)) models.push(m);
+  }
+  const log: TrimResult['log'] = {
+    ...a.result.log,
+    provider: { ...a.result.log.provider, models },
+    affectedEntities: commits.map((gitCommit) => ({ gitCommit })),
+    timeline: [...a.result.log.timeline, ...b.result.log.timeline],
+  };
+  const classes = new Map(a.commandsByClass);
+  for (const [cls, n] of b.commandsByClass) classes.set(cls, (classes.get(cls) ?? 0) + n);
+  const paths = new Set([...a.branchPaths, ...b.branchPaths]);
+  return {
+    ...a,
+    log: encodeLog(log),
+    reason: commits.length > 0 ? 'commits' : 'writes',
+    newest: Math.max(a.newest, b.newest),
+    result: {
+      log,
+      writes: a.result.writes + b.result.writes,
+      commands: a.result.commands + b.result.commands,
+      commits,
+      droppedPaths: a.result.droppedPaths + b.result.droppedPaths,
+    },
+    repoWrites: a.repoWrites + b.repoWrites,
+    branchWrites: paths.size,
+    branchPaths: paths,
+    goneFolder: a.goneFolder ?? b.goneFolder,
+    commandsByClass: [...classes.entries()].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)),
   };
 }
 
@@ -313,6 +431,11 @@ export function findSessions(options: {
       let session: FoundSession | null;
       try {
         session = trimmed(read.text, options.roots, options.branch, read.cwds);
+        if (session !== null) {
+          const path = join(dir, e.name);
+          const agents = subagentsOf(files, path, session.sessionId, options.roots, options.branch);
+          session = withSubagents(session, agents.found, options.branch, agents.leftOut);
+        }
       } catch {
         found.unreadable++;
         continue;
@@ -321,7 +444,7 @@ export function findSessions(options: {
         found.unreadable++;
       } else if (seen.has(session.uri)) {
         // The same session in two folders (a resumed session): sent once.
-      } else if (session.reason === 'commits' || session.branchWrites > 0) {
+      } else if (matters(session)) {
         seen.add(session.uri);
         found.sessions.push(session);
       } else {

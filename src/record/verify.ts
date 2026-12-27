@@ -36,7 +36,7 @@ import {
   reviewChainFor,
   statementSubjects,
 } from './build.js';
-import { CHECKER_NAME, CHECKER_VERSION } from './checker.js';
+import { CHECKER_NAME, CHECKER_VERSION, checkerLabel } from './checker.js';
 
 export interface VerifyProblem {
   // A JSON Pointer to the record member that differs or is invalid.
@@ -105,9 +105,14 @@ export function verifyRecord(value: unknown): VerifyResult {
   // The recomputation is this checker's; a record written by another checker version is re-run with
   // that version (its rerun.offline command), not with this one.
   if (p.checker.name !== CHECKER_NAME || p.checker.version !== CHECKER_VERSION) {
+    // Both come from the record, and people paste the command into a shell: a plain version only.
+    const hint =
+      p.checker.name === CHECKER_NAME && /^\d+\.\d+\.\d+$/.test(p.checker.version)
+        ? `. To verify it, run: npx ${CHECKER_NAME}@${p.checker.version} verify <record.json>`
+        : '';
     problems.push({
       member: '/predicate/checker',
-      message: `record was written by ${p.checker.name} ${p.checker.version}; this is ${CHECKER_NAME} ${CHECKER_VERSION}`,
+      message: `record was written by ${checkerLabel(p.checker)}; this is ${CHECKER_NAME} ${CHECKER_VERSION}${hint}`,
     });
     return { ok: false, problems, record };
   }

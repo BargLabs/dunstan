@@ -185,7 +185,7 @@ async function deleteObjects(
 
 // ---------------------------------------------------------------- deletion
 
-// Deletes an installation's keys, claim meter ledger and work leases at once, then its records, then
+// Deletes an installation's keys, claim meter ledger, work leases and automatic checks at once, then its records, then
 // the installation. If the record deletion fails part-way the installation stays marked `deleting`
 // (no key works and nothing new is stored for it) and the next sweep finishes the job.
 export async function deleteInstallation(env: Env, installationId: number): Promise<number> {
@@ -194,6 +194,10 @@ export async function deleteInstallation(env: Env, installationId: number): Prom
     env.DB.prepare('DELETE FROM api_keys WHERE installation_id = ?').bind(installationId),
     env.DB.prepare('DELETE FROM claim_meter_prs WHERE installation_id = ?').bind(installationId),
     env.DB.prepare('DELETE FROM free_cap_leases WHERE installation_id = ?').bind(installationId),
+    env.DB.prepare('DELETE FROM automatic_checks WHERE installation_id = ?').bind(installationId),
+    env.DB.prepare('DELETE FROM automatic_repositories WHERE installation_id = ?').bind(
+      installationId,
+    ),
   ]);
   const records = await deleteObjects(env.RECORDS, recordPrefix(installationId));
   await env.DB.prepare('DELETE FROM installations WHERE id = ?').bind(installationId).run();

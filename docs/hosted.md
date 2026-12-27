@@ -21,7 +21,8 @@ record you can re-run on your own machine for the same verdict.
 
 It is opt-in, per installation of the App. The CLI, the GitHub Action and the MCP self-check do not
 use it and do not need it: nothing leaves your runner unless you call this API, which only
-`dunstan send` does. Dunstan returns
+`dunstan send` does. An administrator can also have the service make a record of each merged pull
+request by itself ([Automatic records](#automatic-records)); that is off until they turn it on. Dunstan returns
 evidence, not a gate: the hosted tier writes no check run and comments on nothing. Your own Action
 or gate decides what blocks.
 
@@ -93,6 +94,45 @@ once merged it counts in the month of its merge. A pull request that already hol
 checked again without taking another. When the slots are full the service reads the held pull
 requests' merge state from GitHub before refusing, so one that merged in an earlier month frees its
 slot.
+
+## Automatic records
+
+A repository administrator can turn on automatic records in Cejel, the hosted service. From then on
+the service makes a signed record of each pull request when it merges, with no command, no workflow
+and no key in CI. It is off until someone turns it on, and it is set for each repository:
+
+| Choice | Which merged pull requests get a record |
+| --- | --- |
+| Agent changes | Those with signal A, B, C or D above |
+| Every change | All of them |
+
+A `do not check` label excludes a pull request from both.
+
+- **What is checked.** The pull request's description is the report, as `dunstan check` reads it by
+  default. With a `dunstan-handback` block each claim is checked. With none, the record's verdict is
+  `unverifiable`, it holds no claims, and it is free: it shows the change was looked at and that
+  nothing it claimed could be checked. Session logs stay on the developer's machine, so an automatic
+  record never has one; send them with `dunstan send` before the merge. A change that already has a
+  record of a checked claim at its merged commit gets no second one.
+- **Renames.** The service knows a repository by GitHub's id. A record carries the name the repository
+  has when the check runs, and is made only of the pull request and commit GitHub reported as merged.
+- **One record a change, at merge.** Pushes and edits before the merge make none, and a pull request
+  that never merges makes none. A commit pushed straight to a branch is not a pull request and gets
+  none.
+- **Plans.** On Pro, Team and Regulated it works for every repository in the installation. On Free
+  and in the trial it works for the repository your key names, and goes on working if that repository
+  is renamed after you turn it on. A change with a checked claim takes one of the month's 20 slots
+  like any other. At the limit no record is made.
+- **When it cannot be made.** If GitHub does not answer, or limits the rate, the check is tried
+  again for about five hours. No record is made from part of the evidence while tries are left; the
+  last try makes one that says what could not be read. If GitHub's notice of the merge never reaches the service, nothing asks for it again. Either
+  way a release certificate lists the change as having no record.
+
+GitHub sends an App's events for every repository it is installed on, so the service also receives
+notice of pull requests in repositories where this is off. It checks the notice's signature, and reads
+which repository and pull request it is and whether it is a merge. If the service has already checked
+that pull request, it adds the time of the merge to the pull request's line in the usage ledger, which
+counts it in the month it merged. Otherwise it drops the notice: nothing of it is stored or logged.
 
 ## What is read
 
@@ -182,7 +222,8 @@ SHA-256 of each response body as received, never the body. `hosted/test/privacy.
 name, email, patch or message reaches a record, a stored object or a response. Running the check
 yourself (`dunstan check`, the Action) avoids the App altogether.
 
-The App asks for no write permission of any kind, subscribes to no events, and requests every
+The App asks for no write permission of any kind, subscribes to one event (`pull_request`, for
+[automatic records](#automatic-records)), and requests every
 installation token for the named repository only, with the same read permissions.
 
 ## What is kept, and for how long
@@ -193,8 +234,10 @@ installation token for the named repository only, with the same read permissions
 | Your installation: its id, the account login, its retention | D1 | Until you uninstall the App |
 | Your API keys, as SHA-256 hashes, each with its expiry and the repository it is for, if any | D1 | Until it expires, is revoked, or you uninstall the App |
 | Your installation's plan and trial end | D1 | Until you uninstall the App |
-| The usage ledger: for each pull request the service made a record for, its repository and number, the first and last record ids and how many records, whether any checked a claim, which selection signals were read and which matched, and its merge time once read | D1 | Until you uninstall the App, whatever your retention, since usage and the Free limit are counted from it |
-| Request logs: one line for a request that failed inside the Worker (the error's type and where in the code it was thrown, never its message), and one line of counts for each daily sweep | Cloudflare (Workers Logs) | 7 days |
+| The usage ledger: for each pull request the service made a record for, its repository (name and GitHub id; the name is written `owner/name@id` once another repository has it) and number, the first and last record ids and how many records, whether any checked a claim, which selection signals were read and which matched, and its merge time once read | D1 | Until you uninstall the App, whatever your retention, since usage and the Free limit are counted from it |
+| Automatic records: each repository they are on for (its id, name and the choice made) | D1 | Until they are turned off or you uninstall the App |
+| Automatic records: each merged pull request waiting for its check (repository, number, merged commit, tries), or whose check could not be made, with a short code saying why | D1 | Until the check ends; 90 days when it could not be made; at most until you uninstall the App |
+| Request logs: one line for a request that failed inside the Worker (the error's type and where in the code it was thrown, never its message), one line of counts for each daily sweep, and one for each run of automatic checks that had something to do | Cloudflare (Workers Logs) | 7 days |
 
 A record carries the block (your claims), the repository and pull request numbers, the changed-file
 paths, check and workflow names, deployment environment names, commit ids, and the SHA-256 of each
@@ -231,7 +274,7 @@ output reaches no record, answer, stored object or log line (`hosted/test/sessio
 
 Request logs hold no API key, no report, no record, no request or response body and no repository
 content. Cloudflare's per-request invocation logs, which describe each request and response, are
-turned off (`invocation_logs = false` in `hosted/wrangler.toml`), and so are traces. The Worker's two
+turned off (`invocation_logs = false` in `hosted/wrangler.toml`), and so are traces. The Worker's three
 log lines are held to their form by `hosted/test/logging.test.ts`. Cloudflare keeps Workers Logs
 for 7 days (<https://developers.cloudflare.com/workers/observability/logs/workers-logs/#limits>).
 
@@ -420,9 +463,15 @@ DUNSTAN_KEY=... npx -y dunstan send
   committed by hand is sent, and its answer is `unverifiable`: no log names that commit. The reason is printed for each session. At most 8 sessions are sent, those
   that named commits first, newest first. A log over 4 MiB is left out, and so is any log that
   would take the request over 16 MiB. Each one left out is named. When none is found, it says so,
-  names the folder it looked in, and prints the `--from` line. A sub-agent's work, which
-  Claude Code keeps in files of its own (`<session>/subagents/agent-*.jsonl`), is not read, so a
-  commit a sub-agent made is not named.
+  names the folder it looked in, and prints the `--from` line.
+- **Sub-agents.** Claude Code keeps a sub-agent's work in files of its own
+  (`<session>/subagents/agent-*.jsonl`). Each file of a session above is read under the same rules,
+  and one that made a commit on the branch, or wrote a file it changes, is added to that session's
+  log, trimmed the same way. Sub-agents run side by side, so a commit counts as one's only when it
+  was made during a command of its own that could make one (`git commit`, `merge`, `rebase`,
+  `cherry-pick`, `revert`, `am` or `pull`). The output counts the files added and those left out. A file that would
+  take the log over 4 MiB is left out, and the session is still sent. `dunstan session-log`, below,
+  reads the one transcript it is given and no sub-agent file.
 - **The report** is the pull request's description when `gh` can read it (it is already on
   GitHub, and may hold a `dunstan-handback` block, which is then checked), or else one fixed
   sentence that claims nothing. The output says which was sent.

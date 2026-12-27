@@ -45,7 +45,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.33', digest: { sha256: '0'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.34', digest: { sha256: '0'.repeat(64) } };
 
 function sshString(value: Buffer | string): Buffer {
   const bytes = Buffer.from(value);

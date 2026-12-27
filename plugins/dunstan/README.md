@@ -25,7 +25,7 @@ handback covers what the issue asked for: an accurate report of the wrong work p
 
 ## What it runs, reads and sends
 
-The plugin starts the MCP server with `npx -y dunstan@0.1.33 mcp`, which downloads the `dunstan`
+The plugin starts the MCP server with `npx -y dunstan@0.1.34 mcp`, which downloads the `dunstan`
 package at that exact version from the npm registry. The package is one self-contained file with no
 dependencies. The server runs on your machine and reads GitHub's API directly from it: the pull
 request, its files, commits, check runs, workflow runs and artifacts, deployments, and the issues the
@@ -33,6 +33,26 @@ block references. For a GitLab merge request it reads the same evidence from the
 check names, with the optional GitLab token, which it never sends to GitHub; nor the GitHub token to
 GitLab. Every request is a read. Nothing is written to either forge or the repository, and nothing is
 sent to Barg Labs.
+
+## Changes in 0.1.34
+
+- **`dunstan send` reads what sub-agents did (#236, #260).** Claude Code keeps a sub-agent's work in
+  files of its own. One that made a commit on the branch, or wrote a file the branch changes, is now
+  added to its session's log, trimmed the same way. So a head commit a sub-agent made can give `pass`,
+  where 0.1.33 gave `unverifiable`. No new kind of data is sent, but there is more of it, and the
+  output counts the files added and those left out. `--dry-run` shows it and sends nothing.
+  Sub-agents run side by side, so a commit counts as one's only when it was made during a command of
+  its own that could make a commit.
+- **A record another version wrote says how to verify it (#259).** `dunstan verify` still refuses it,
+  and now prints the command with the version that wrote it: `npx dunstan@<version> verify ...`.
+- **`dunstan verify` quotes what a record says of its checker (#264).** A name or version that is not
+  a plain word is printed in quotes, with every character that is not printable ASCII escaped, so
+  that a record cannot put a sentence of its own into the message.
+
+Verdicts and the record format are as in 0.1.33.
+
+Also, outside this package: the hosted service can make a signed record of each merged pull request by
+itself, once an administrator turns it on (#248, `docs/hosted.md`).
 
 ## Changes in 0.1.33
 

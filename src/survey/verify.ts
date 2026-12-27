@@ -8,7 +8,7 @@
 // listing is what GitHub returned or that a no-record entry was unreadable: rerunning it online is
 // what checks those.
 
-import { CHECKER_NAME, CHECKER_VERSION } from '../record/checker.js';
+import { CHECKER_NAME, CHECKER_VERSION, checkerLabel } from '../record/checker.js';
 import { verifyRecord } from '../record/verify.js';
 import { canonicalize } from '../spec/jcs.js';
 import { escapePointerToken, type JsonValue } from '../spec/json.js';
@@ -164,7 +164,7 @@ export function verifySurveyRecord(value: unknown): SurveyVerifyResult {
   if (checker.name !== CHECKER_NAME || checker.version !== CHECKER_VERSION) {
     problems.push({
       member: '/checker',
-      message: `survey was written by ${checker.name} ${checker.version}; this is ${CHECKER_NAME} ${CHECKER_VERSION}`,
+      message: `survey was written by ${checkerLabel(checker)}; this is ${CHECKER_NAME} ${CHECKER_VERSION}`,
     });
     return { ok: false, problems, record };
   }

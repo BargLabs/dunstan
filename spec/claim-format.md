@@ -3599,8 +3599,8 @@ What this shows, and what it does not:
 - A commit amended or rebased away is not on the branch, so it is not named; a session that commits
   and then amends names only the final commit.
 - A commit a person makes outside every shell call of the session is not named.
-- A person who commits in the same second as one of the agent's shell calls is counted as the
-  session's. So is every commit a rebase run inside a shell call rewrites, a person's too, since a
+- A person who commits while one of the agent's shell calls is running, a long test run included, is
+  counted as the session's. So is every commit a rebase run inside a shell call rewrites, a person's too, since a
   rebase sets each commit's committer time to the time it ran.
 - A commit made inside a shell call, on a clock that differs from the transcript's, can fall outside
   every window and not be named.
