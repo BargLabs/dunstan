@@ -22,7 +22,7 @@ export const RECONCILE_READS = 5;
 export type Plan = 'operator' | 'trial' | 'free' | 'pro' | 'team' | 'regulated';
 // What a plan means for one request at one instant: `operator` installations (made before plans)
 // keep their old behaviour; a trial is uncapped until it ends and Free from then on; paid plans lift
-// the cap and the key's repository binding.
+// the cap, and a key works for each repository it was made for, not one.
 export type EffectivePlan = 'operator' | 'trial' | 'free' | 'paid';
 
 export function effectivePlan(plan: string, trialEndsAt: string | null, now: Date): EffectivePlan {

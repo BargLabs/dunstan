@@ -20,7 +20,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.35', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.36', digest: { sha256: 'a'.repeat(64) } };
 const NOW = new Date('2026-10-04T12:00:00.000Z');
 const SECOND = 1000;
 const RECORD_ID = 'c'.repeat(64);
@@ -109,6 +109,7 @@ describe('migration 0002', () => {
       'created_at',
       'expires_at',
       'repository',
+      'repositories',
     ]);
     const { hash } = newApiKey();
     await db

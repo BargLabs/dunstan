@@ -106,6 +106,12 @@ Migration `0006_meter_repository_id.sql` adds `repository_id` to `claim_meter_pr
 there is; the Worker fills it in as it writes. Apply it before deploying the Worker that writes it. The
 Worker before it, and darz-hosted, work with it as without.
 
+Migration `0007_key_repositories.sql` adds `repositories` to `api_keys`, NULL in every row there is: the
+repositories a key works for on a paid plan. Apply it before deploying the Worker that reads it, and
+before the darz-hosted deploy that writes it. From that Worker on, a key on a paid plan works only for
+the repositories it was made for; a key that names none still works for all of them.
+Rolling back to an earlier Worker makes every key on a paid plan work for the whole installation again.
+
 Signal A of the hosted selection reads the agent-account list `hosted/agent-accounts.json`, a JSON
 list of GitHub logins, published on `main` in BargLabs/dunstan with each release. The Worker reads
 it from its build, so it needs no variable. The plain variable `AGENT_ACCOUNTS`, if the operator
@@ -256,7 +262,7 @@ installation's retention, not the key.
 ### Listing and revoking keys
 
 List every key, or one installation's with `--installation <id>`. Each row shows the installation,
-the account, when the key was issued, when it expires (`never`), the repository it is for (`all`)
+the account, when the key was issued, when it expires (`never`), the repositories it is for (`all`)
 and the first 12 characters of its SHA-256; never the whole hash:
 
 ```sh

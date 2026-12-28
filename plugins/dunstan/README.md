@@ -25,9 +25,13 @@ handback covers what the issue asked for: an accurate report of the wrong work p
 
 ## What it runs, reads and sends
 
-The plugin starts the MCP server with `npx -y dunstan@0.1.35 mcp`, which downloads the `dunstan`
+The plugin starts the MCP server with `npx -y dunstan@0.1.36 mcp`, which downloads the `dunstan`
 package at that exact version from the npm registry. The package is one self-contained file with no
-dependencies. The server runs on your machine and reads GitHub's API directly from it: the pull
+dependencies. It is started in the plugin's own data folder (`mcp/start.mjs`), never in your repository, so
+a `dunstan` in the repository's `node_modules` or an `.npmrc` there is not used. That does not make a
+repository safe to trust: its own Claude Code settings (`.claude/settings.json`) can change the
+environment every plugin runs in, and so run code with the token. Give a token only read access to the
+repositories you check, and read those settings before you trust a repository. The server runs on your machine and reads GitHub's API directly from it: the pull
 request, its files, commits, check runs, workflow runs and artifacts, deployments, and the issues the
 block references. For a GitLab merge request it reads the same evidence from the GitLab host the
 check names, with the optional GitLab token, which it never sends to GitHub; nor the GitHub token to
@@ -38,7 +42,7 @@ sends nothing to Barg Labs.
 
 Off until you fill in two settings: a Cejel key, and the repositories to send for. Then, when Claude
 Code finishes a turn and the branch's head commit is pushed to a pull request, a hook
-(`hooks/start.mjs`) starts `npx -y dunstan@0.1.35 send-hook` in a process of its own, and Claude Code
+(`hooks/start.mjs`) starts `npx -y dunstan@0.1.36 send-hook` in a process of its own, and Claude Code
 does not wait for it. It sends the session's trimmed log to Barg Labs' hosted service, Cejel, once
 for each head commit, and Cejel keeps a signed record. No `dunstan init` and no handback block is needed for it.
 
@@ -59,6 +63,26 @@ Claude Code shows the result at your next message. With either setting empty the
 The pull request is the one the GitHub CLI names, or without it, the one GitHub's API gives for the
 commit, read with the GitHub token above if you gave one. More:
 [`docs/hosted.md`](../../docs/hosted.md#without-typing-it).
+
+## Changes in 0.1.36
+
+- **Security: the plugin no longer starts its MCP server in the repository you have open (#268).** It
+  ran `npx` there, and `npx` runs a `dunstan` that the repository itself carries in `node_modules`, and
+  follows the repository's `.npmrc`. So a repository you had told Claude Code to trust could run its own
+  code with the GitHub or GitLab token you gave the plugin. This is true of every earlier version of
+  the plugin: update it if you gave it a token. The server now starts in the plugin's data folder. We
+  know of no case where this was used.
+- **What it does not stop.** A repository you trust in Claude Code can still set the environment that
+  plugins run in, through its own `.claude/settings.json`, and so run code with the token. Read those
+  settings before you trust a repository, and give the plugin a read-only token.
+- **Other MCP clients.** One that starts its servers in the open project has the same weakness with the
+  `npx` entry. [`docs/mcp.md`](../../docs/mcp.md#in-another-mcp-client) gives an entry that does not.
+
+A relative `outPath` still means a path in the folder the session is in. The checker, its verdicts and
+the record format are as in 0.1.35. Not tested on Windows.
+
+Also, outside this package: in the hosted service, a key on a paid plan works only for the repositories
+chosen when it was made (#274, `docs/hosted.md`).
 
 ## Changes in 0.1.35
 

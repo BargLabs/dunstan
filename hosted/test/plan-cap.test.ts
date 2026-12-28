@@ -1,6 +1,6 @@
 // Plans in the hosted check (docs/hosted.md, "Plans"): selection on what the pull request shows, the
 // claim meter ledger, the 20-change Free cap with its work leases and reconciliation, the trial that
-// becomes Free at its end, and paid plans that lift the cap and the repository binding.
+// becomes Free at its end, and paid plans that lift the cap and let a key name several repositories.
 // Installations made before these plans are `operator` and keep their old behaviour.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -31,7 +31,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.35', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.36', digest: { sha256: 'a'.repeat(64) } };
 // 4 Oct 2026: the billing month is 2026-10.
 const NOW = new Date('2026-10-04T12:00:00Z');
 const MONTH = '2026-10';
@@ -572,24 +572,67 @@ describe('the trial, and its end', () => {
 });
 
 describe('paid plans', () => {
-  for (const plan of ['pro', 'team', 'regulated']) {
-    it(`${plan}: lifts the cap and the key's repository binding`, async () => {
-      await setPlan(plan);
-      for (let n = 1; n <= 20; n += 1) await seed(n, { mergedAt: '2026-10-02T00:00:00Z' });
-      const k = await key('example-org/other-repo');
-      const r = await check(k);
-      expect(r.status).toBe(200);
-      expect(await ledger()).toMatchObject({ has_checked_claim: 1 });
-      const fetched = await handle(
-        new Request(`https://hosted.test/v0.1/records/${r.body.id}`, {
+  // A key as darz-hosted makes it on a paid plan: a list, and its first repository as the one for Free.
+  async function planKey(repositories: string[]): Promise<string> {
+    const { key, hash } = newApiKey();
+    await emulated.env.DB.prepare(
+      'INSERT INTO api_keys (key_hash, installation_id, created_at, repository, repositories) ' +
+        "VALUES (?, ?, '2026-09-02T00:00:00.000Z', ?, ?)",
+    )
+      .bind(hash, INSTALLATION, repositories[0], JSON.stringify(repositories))
+      .run();
+    return key;
+  }
+  const read = async (k: string, id: string) =>
+    (
+      await handle(
+        new Request(`https://hosted.test/v0.1/records/${id}`, {
           headers: { authorization: `Bearer ${k}` },
         }),
         emulated.env,
         deps(),
-      );
-      expect(fetched.status).toBe(200);
+      )
+    ).status;
+  const OTHER = 'example-org/other-repo';
+
+  for (const plan of ['pro', 'team', 'regulated']) {
+    it(`${plan}: lifts the cap, and a key checks and reads only the repositories it was made for`, async () => {
+      await setPlan(plan);
+      for (let n = 1; n <= 20; n += 1) await seed(n, { mergedAt: '2026-10-02T00:00:00Z' });
+      const made = [
+        [await key(), true],
+        [await planKey([OTHER, REPO.toUpperCase()]), true],
+        [await key(null), true],
+        [await key(OTHER), false],
+        [await planKey([OTHER, 'example-org/third']), false],
+      ] as const;
+      const first = await check(made[0][0]);
+      expect(first.status).toBe(200);
+      expect(await ledger()).toMatchObject({ has_checked_claim: 1 });
+      for (const [k, covers] of made) {
+        const d = deps();
+        const r = await check(k, d);
+        expect(r.status).toBe(covers ? 200 : 403);
+        if (!covers) {
+          expect(r.body.error.code).toBe('key_not_for_repository');
+          expect(d.requests).toEqual([]);
+        }
+        expect(await read(k, String(first.body.id))).toBe(covers ? 200 : 404);
+      }
     });
   }
+
+  it('off a paid plan, a key with a list works for its first repository alone', async () => {
+    for (const plan of ['free', 'operator']) {
+      await setPlan(plan);
+      const r = await check(await planKey([REPO, OTHER]));
+      expect(r.status, plan).toBe(200);
+      const second = await planKey([OTHER, REPO]);
+      expect((await check(second)).body.error.code, plan).toBe('key_not_for_repository');
+      expect(await read(second, String(r.body.id)), plan).toBe(404);
+      await emulated.env.DB.prepare('DELETE FROM api_keys').run();
+    }
+  });
 
   it('still selects on the pull request', async () => {
     await setPlan('pro');

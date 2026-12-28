@@ -23,6 +23,8 @@ export interface KeyRow {
   created_at: string;
   expires_at: string | null;
   repository: string | null;
+  // A JSON list, when the key works for more than one on a paid plan (migration 0007).
+  repositories?: string | null;
   hash_prefix: string;
 }
 
@@ -32,7 +34,7 @@ export function listKeysSql(installationId: number | null): string {
     throw new Error('--installation must be a GitHub App installation id');
   }
   return (
-    'SELECT k.installation_id, i.account, k.created_at, k.expires_at, k.repository, ' +
+    'SELECT k.installation_id, i.account, k.created_at, k.expires_at, k.repository, k.repositories, ' +
     `substr(k.key_hash, 1, ${HASH_PREFIX}) AS hash_prefix ` +
     'FROM api_keys k JOIN installations i ON i.id = k.installation_id' +
     (installationId === null ? '' : ` WHERE k.installation_id = ${installationId}`) +
@@ -51,7 +53,9 @@ export function formatKeyRows(rows: KeyRow[]): string {
         r.account,
         r.created_at,
         r.expires_at ?? 'never',
-        r.repository ?? 'all',
+        r.repositories
+          ? (JSON.parse(r.repositories) as string[]).join(',')
+          : (r.repository ?? 'all'),
         String(r.hash_prefix).slice(0, HASH_PREFIX),
       ].join('\t'),
     );

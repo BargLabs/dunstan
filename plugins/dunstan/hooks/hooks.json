@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/start.mjs", "dunstan@0.1.35"],
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/start.mjs", "dunstan@0.1.36"],
             "timeout": 10
           }
         ]

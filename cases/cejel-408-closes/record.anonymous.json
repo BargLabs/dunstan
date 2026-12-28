@@ -19,9 +19,9 @@
     "spec": "0.1.14",
     "checker": {
       "name": "dunstan",
-      "version": "0.1.35",
+      "version": "0.1.36",
       "digest": {
-        "sha256": "90d16d9fe7064c9102ddf749d1e914fe2721b1ef8457fd23df16673b44dc885f"
+        "sha256": "e451a68330f6d662f89cbd6ab85aa56783841e7e3545954c925fc5bbf968bdf5"
       }
     },
     "report": {
@@ -71,22 +71,22 @@
           "kind": "closing_references",
           "locator": "POST /graphql repository(BargLabs/cejel).pullRequest(408).closingIssuesReferences",
           "sha256": "17e72558da8a3066e166b735818e3ee68eed6ed6a7ac9a01677e5a407c50557f",
-          "readAt": "2026-12-28T09:43:39.991Z",
+          "readAt": "2026-12-28T21:25:04.131Z",
           "error": "http_403"
         },
         {
           "kind": "pull_request",
           "locator": "GET /repos/BargLabs/cejel/pulls/408",
           "sha256": "cb42ace778666d1da82f0d84f734beb17ea2ab978a082b93551277940855676f",
-          "readAt": "2026-12-28T09:43:39.770Z",
+          "readAt": "2026-12-28T21:25:03.702Z",
           "etag": "\"b770cf42faf810f69ee9d54f7024e831cacfb695de3f207c87c65c320da5fd40\""
         },
         {
           "kind": "pull_request_files",
           "locator": "GET /repos/BargLabs/cejel/pulls/408/files?per_page=100&page=1",
           "sha256": "19fec2e46093590dce3f8058ec4ad369ee2057a71c007f48cc94b934823f4dec",
-          "readAt": "2026-12-28T09:43:39.900Z",
-          "etag": "\"0651364bf24b087d612d55b77e56e60f9ae815a9e16a39a8991b4d95a415bc2d\""
+          "readAt": "2026-12-28T21:25:04.040Z",
+          "etag": "W/\"0651364bf24b087d612d55b77e56e60f9ae815a9e16a39a8991b4d95a415bc2d\""
         }
       ],
       "files": {
