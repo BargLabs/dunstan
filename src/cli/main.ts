@@ -18,6 +18,7 @@ import { mcp } from './mcp.js';
 import { type CliIo, EXIT, UsageError } from './output.js';
 import { rerun } from './rerun.js';
 import { send } from './send.js';
+import { sendHook } from './send-hook.js';
 import { sessionLog } from './session-log.js';
 import { TranscriptGiven } from './session-logs.js';
 import { suggest } from './suggest.js';
@@ -55,6 +56,7 @@ usage:
                       --out <log.json>
   dunstan send [--pr <n>] [--from <transcript.jsonl>]... [--base <ref>] [--dry-run]
                [--save <dir>]
+  dunstan send-hook
   dunstan survey --repo <owner/name> --out <survey.json> [--summary <survey.md>]
                  [--last <n>] [--since <YYYY-MM-DD>] [--author <login>]...
                  [--report-comment-author <login>] [--advisory]
@@ -131,6 +133,9 @@ send      sends this repository's Claude Code sessions to the hosted check and p
           prompt, answer, file content, tool output, command text or path outside the repository.
           The key is read from DUNSTAN_KEY only and never printed. --save <dir> keeps the logs sent
           and the signed record that comes back; without it nothing is written.
+send-hook send, run by the Claude Code plugin when the agent finishes a turn (docs/hosted.md,
+          "Without typing it"). Reads the hook's input from stdin and the plugin's settings from
+          its environment; does nothing without both, and always exits 0.
 survey    read-only (docs/survey.md): checks the --last (default 30, at most 200) most
           recently created closed pull requests as check does, the report in each body or the
           named author's latest comment; writes the survey record and a Markdown summary of the
@@ -175,6 +180,8 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
         return await sessionLog(args, io);
       case 'send':
         return await send(args, io);
+      case 'send-hook':
+        return await sendHook(io);
       case 'survey':
         return await survey(args, io);
       case 'junit-merge':

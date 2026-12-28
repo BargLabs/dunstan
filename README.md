@@ -28,7 +28,7 @@ jobs:
   handback:
     runs-on: ubuntu-latest
     steps:
-      - uses: BargLabs/dunstan@v0.1.34 # pin the full commit SHA in production
+      - uses: BargLabs/dunstan@v0.1.35 # pin the full commit SHA in production
         with:
           report-source: pr-body
 ```
@@ -68,7 +68,7 @@ report a pull request's handback before it says done ([`plugins/dunstan/`](plugi
 /plugin install dunstan@barglabs
 ```
 
-The plugin runs the MCP server with `npx -y dunstan@0.1.34 mcp`, the `dunstan` npm package at that
+The plugin runs the MCP server with `npx -y dunstan@0.1.35 mcp`, the `dunstan` npm package at that
 exact version: one self-contained file, no dependencies.
 
 **The token.** When you enable the plugin, Claude Code asks for an optional GitHub token and keeps it
@@ -86,7 +86,12 @@ needs it even on a public project ([`docs/mcp.md`](docs/mcp.md#a-gitlab-merge-re
 **What it reads, and from where.** The server runs on your machine and calls GitHub's API directly
 from it: the pull request, its changed files, commits, check runs, workflow runs and test artifacts,
 deployments, and the issues the block references. Every request is a read. Nothing is written to
-GitHub or to the repository, and nothing is sent to Barg Labs.
+GitHub or to the repository, and the server sends nothing to Barg Labs.
+
+**Checking every pull request without typing anything.** Fill in the plugin's two optional settings, a
+Cejel key and the repositories to send for, and Claude Code sends each session's trimmed log to the
+hosted check once a pull request's commit is pushed. Both are empty by default, and then nothing is
+sent ([what goes and what does not](plugins/dunstan/README.md#checking-every-pull-request-without-typing-anything)).
 
 **Try it.** Three prompts on a public Barg Labs pull request:
 

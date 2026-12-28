@@ -1,0 +1,41 @@
+{
+  "description": "Sends the session's log to Cejel once a pull request's commit is pushed, and shows the result. Off until the plugin's Cejel key and repositories are filled in.",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/start.mjs", "dunstan@0.1.35"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/start.mjs"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/start.mjs"],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

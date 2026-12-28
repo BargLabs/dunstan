@@ -13,7 +13,9 @@
 //   out; one that names no working directory at all is left out too. A session that started here and
 //   later moved elsewhere for a command stays this repository's: its paths outside are dropped;
 // - the roots are the repository's top level and each of its worktrees, as given and as the file
-//   system resolves them (macOS's /var is /private/var).
+//   system resolves them (macOS's /var is /private/var);
+// - a repository kept inside this one (a submodule, a clone) is another repository: a session or a
+//   sub-agent that started in it is left out, and a path in it is dropped (`Branch.owns`).
 //
 // A transcript of this repository is trimmed in memory by `trimTranscript` (src/sessionlog/trim.ts),
 // the converter `dunstan session-log` uses: no second converter. It is sent only when git confirms it
@@ -147,6 +149,7 @@ export function readOwnTranscript(
   files: TranscriptFiles,
   path: string,
   roots: readonly string[],
+  owns: Branch['owns'],
 ): Read {
   const kept: string[] = [];
   let pending = '';
@@ -164,7 +167,7 @@ export function readOwnTranscript(
     }
     const cwd = (entry as { cwd?: unknown } | null)?.cwd;
     if (!sawCwd && typeof cwd === 'string') {
-      if (!isAbsolute(cwd) || !inside(cwd, roots)) {
+      if (!isAbsolute(cwd) || !inside(cwd, roots) || !owns(cwd, 'folder')) {
         state.stop = { status: 'other' };
         return false;
       }
@@ -207,6 +210,8 @@ export interface Branch {
   files: ReadonlySet<string>;
   // Whether a directory inside the repository is on neither the disk nor the branch.
   isGone: (dir: string) => boolean;
+  // Whether an absolute path is this repository's, not one of a repository kept inside it.
+  owns: (path: string, kind: 'folder' | 'file') => boolean;
 }
 
 // The outermost of the working directories inside the roots that are gone.
@@ -234,15 +239,17 @@ export function trimmed(
   committingOnly = false,
 ): FoundSession | null {
   const { commits } = branch;
+  const owns = (path: string) => branch.owns(path, 'file');
   const onBranch = (r: TrimResult) =>
     r.log.timeline.filter((e) => branch.files.has(writtenPath(e) ?? '')).length;
-  let result = trimTranscript(text, { roots, commits, committingOnly });
+  let result = trimTranscript(text, { roots, commits, committingOnly, owns });
   let goneFolder: string | null = null;
   for (const folder of goneFolders(cwds, roots, branch)) {
     const again = trimTranscript(text, {
       roots: [folder, ...roots],
       commits,
       committingOnly,
+      owns,
     });
     if (onBranch(again) > onBranch(result)) {
       result = again;
@@ -309,7 +316,7 @@ export function subagentsOf(
   let leftOut = 0;
   for (const name of names) {
     let agent: FoundSession | null = null;
-    const read = readOwnTranscript(files, join(dir, name), roots);
+    const read = readOwnTranscript(files, join(dir, name), roots, branch.owns);
     if (read.status === 'ok') {
       try {
         agent = trimmed(read.text, roots, branch, read.cwds, true);
@@ -392,6 +399,8 @@ export function findSessions(options: {
   roots: readonly string[];
   branch: Branch;
   files?: TranscriptFiles;
+  // The ids of the only sessions to look at: no other transcript is opened.
+  only?: ReadonlySet<string>;
 }): Discovery {
   const files = options.files ?? defaultTranscriptFiles;
   const names = [...new Set(options.roots.map(projectFolderName))];
@@ -423,7 +432,8 @@ export function findSessions(options: {
         found.notRead++;
         continue;
       }
-      const read = readOwnTranscript(files, join(dir, e.name), options.roots);
+      if (options.only?.has(basename(e.name, '.jsonl')) === false) continue;
+      const read = readOwnTranscript(files, join(dir, e.name), options.roots, options.branch.owns);
       if (read.status === 'other') found.otherProject++;
       else if (read.status === 'no-cwd') found.noWorkingDirectory++;
       else if (read.status === 'unreadable') found.unreadable++;
