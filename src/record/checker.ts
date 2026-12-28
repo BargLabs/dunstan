@@ -10,7 +10,7 @@ import type { CheckerIdentity } from './build.js';
 export const CHECKER_NAME = 'dunstan';
 
 // Kept equal to package.json's version by src/record/record.test.ts.
-export const CHECKER_VERSION = '0.1.34';
+export const CHECKER_VERSION = '0.1.35';
 
 // A checker's name and version as a message prints them. They come from a record or a survey, which
 // someone else may have written: anything but a plain word is quoted, and what is not printable ASCII

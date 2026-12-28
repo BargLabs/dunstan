@@ -25,14 +25,54 @@ handback covers what the issue asked for: an accurate report of the wrong work p
 
 ## What it runs, reads and sends
 
-The plugin starts the MCP server with `npx -y dunstan@0.1.34 mcp`, which downloads the `dunstan`
+The plugin starts the MCP server with `npx -y dunstan@0.1.35 mcp`, which downloads the `dunstan`
 package at that exact version from the npm registry. The package is one self-contained file with no
 dependencies. The server runs on your machine and reads GitHub's API directly from it: the pull
 request, its files, commits, check runs, workflow runs and artifacts, deployments, and the issues the
 block references. For a GitLab merge request it reads the same evidence from the GitLab host the
 check names, with the optional GitLab token, which it never sends to GitHub; nor the GitHub token to
-GitLab. Every request is a read. Nothing is written to either forge or the repository, and nothing is
-sent to Barg Labs.
+GitLab. Every request is a read. Nothing is written to either forge or the repository, and the server
+sends nothing to Barg Labs.
+
+## Checking every pull request without typing anything
+
+Off until you fill in two settings: a Cejel key, and the repositories to send for. Then, when Claude
+Code finishes a turn and the branch's head commit is pushed to a pull request, a hook
+(`hooks/start.mjs`) starts `npx -y dunstan@0.1.35 send-hook` in a process of its own, and Claude Code
+does not wait for it. It sends the session's trimmed log to Barg Labs' hosted service, Cejel, once
+for each head commit, and Cejel keeps a signed record. No `dunstan init` and no handback block is needed for it.
+
+- **Sent:** the repository and pull request, the pull request's description, and for each session
+  that worked on the branch, with its sub-agents: its id, the harness and model names, each tool
+  event's name, id and time, each written path inside the repository, each command's kind and the
+  commits git confirms it made.
+- **Not sent:** any prompt, answer, thinking, file content, tool output, command text, or path
+  outside the repository; and any session of a repository you did not name. One kept inside a repository you
+  named, with its own `.git` or as a submodule, counts as another repository: its sessions and
+  paths are left out. Which repository a session is of is settled when it starts; one the plugin
+  did not see start is not sent. [`docs/hosted.md`](../../docs/hosted.md#without-typing-it) says
+  what cannot be told apart.
+- **What a `pass` shows:** the head commit came from the session, and no commit the session names is
+  missing. It does not check test counts. A handback block does.
+
+Claude Code shows the result at your next message. With either setting empty the hook does nothing.
+The pull request is the one the GitHub CLI names, or without it, the one GitHub's API gives for the
+commit, read with the GitHub token above if you gave one. More:
+[`docs/hosted.md`](../../docs/hosted.md#without-typing-it).
+
+## Changes in 0.1.35
+
+- **The plugin can send each pull request's session by itself (#272, #273).** Off until you fill in
+  two new settings: a Cejel key, and the repositories to send for. Then, when Claude Code finishes a
+  turn and the branch's head commit is pushed to a pull request, the plugin does what `dunstan send`
+  does, once for each head commit, and Claude Code shows the answer at your next message. It sends
+  the same data as `dunstan send`, and no session of a repository you did not name. Which repository
+  a session is of is settled when the session starts, so one already open when you fill in the
+  settings is not sent: start a new one. What is sent, and what cannot be told apart, is under
+  "Checking every pull request without typing anything" above. Not tested on Windows.
+
+With either setting empty nothing is sent, as in 0.1.34. The checker, its verdicts and the record
+format are as in 0.1.34.
 
 ## Changes in 0.1.34
 

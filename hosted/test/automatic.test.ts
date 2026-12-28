@@ -30,7 +30,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.34', digest: { sha256: 'a'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.35', digest: { sha256: 'a'.repeat(64) } };
 const START = new Date('2026-10-04T12:00:00Z');
 const REPOSITORY_ID = 1296269;
 const MERGED_AT = '2026-10-04T11:59:00Z';

@@ -7,6 +7,9 @@ the repository once the pull request is open and pushed:
 DUNSTAN_KEY=... npx -y dunstan send
 ```
 
+Or let the Claude Code plugin run it for you after each push
+([`hosted.md`](hosted.md#without-typing-it)).
+
 It trims each session on your machine and sends no prompt, answer, file content, tool output,
 command text or path outside the repository; `dunstan send --dry-run` shows exactly what would go
 and sends nothing. See [Check a pull request from your agent's log](#check-a-pull-request-from-your-agents-log).

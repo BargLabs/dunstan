@@ -125,12 +125,15 @@ export const COMMITTING = /\bgit\b[\s\S]*\b(?:commit|merge|rebase|cherry-pick|re
 // `committingOnly`: a commit is named only when it falls inside a call whose command could have made
 // it (`COMMITTING`). `dunstan send` sets it for a sub-agent's transcript: several run at once, so a
 // commit one of them makes often falls inside another's long test run.
+// `owns`: a written path under a root for which it says false is dropped, as one outside is: it is in
+// another repository kept inside this one.
 export function trimTranscript(
   jsonl: string,
   options: {
     roots: readonly string[];
     commits: readonly BranchCommit[];
     committingOnly?: boolean;
+    owns?: (path: string) => boolean;
   },
 ): TrimResult {
   const converted = convert(jsonl);
@@ -144,7 +147,8 @@ export function trimTranscript(
       for (const field of ADAPTER.pathFields) {
         const value = e.tool_input[field];
         if (value === undefined) continue;
-        const repoPath = relativePath(value, options.roots);
+        const mapped = relativePath(value, options.roots);
+        const repoPath = mapped === null || options.owns?.(value) !== false ? mapped : null;
         if (repoPath === null) {
           if (e.event === 'preToolUse') droppedPaths++;
         } else {

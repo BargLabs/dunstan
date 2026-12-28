@@ -87,7 +87,8 @@ export function git(cwd: string, args: string[]): GitResult {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: 512 * 1024 * 1024,
+      timeout: 120_000,
     });
     return { ok: true, stdout, stderr: '' };
   } catch (e) {

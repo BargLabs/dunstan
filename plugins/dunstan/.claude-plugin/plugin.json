@@ -1,7 +1,7 @@
 {
   "name": "dunstan",
   "displayName": "Dunstan",
-  "version": "0.1.34",
+  "version": "0.1.35",
   "description": "Checks a coding agent's declared handback (head commit, changed files, tests, references, checks) against the pull request's own GitHub record before it says done. Deterministic: no model decides the verdict.",
   "author": {
     "name": "Barg Labs",
@@ -30,6 +30,21 @@
       "title": "GitLab token (optional, read_api, read-only)",
       "description": "A GitLab personal, project or group access token with the read_api scope only, limited to the projects you check, with an expiry. Leave empty to read public projects anonymously; a tests claim on GitLab then stays unverifiable. Dunstan sends it only to the GitLab host a check names.",
       "sensitive": true,
+      "required": false,
+      "default": ""
+    },
+    "cejel_key": {
+      "type": "string",
+      "title": "Cejel key (optional)",
+      "description": "Checks each pull request without anyone typing a command. Make the key at https://app.cejel.ai (Keys). With this and the repositories below filled in, Claude Code sends the session's log to Cejel, once for each commit pushed to a pull request. Leave empty to send nothing.",
+      "sensitive": true,
+      "required": false,
+      "default": ""
+    },
+    "cejel_repositories": {
+      "type": "string",
+      "title": "Repositories to send for (optional)",
+      "description": "The GitHub repositories the key above is for: owner/name, separated by commas, or owner/* for all of an owner's. A session of any other repository is not sent. One kept inside a listed one counts as another while its own .git is there; the plugin's README says what cannot be told apart. What is sent: the pull request's description, the session's id, the harness and model names, file paths inside the repository, the names, ids and times of the tools used, each command's kind, and commit ids. No prompt, answer, file content, tool output or command text.",
       "required": false,
       "default": ""
     }

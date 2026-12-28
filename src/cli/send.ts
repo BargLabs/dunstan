@@ -16,14 +16,25 @@
 // `uri` is `session-<session id>.json`: no path of this machine is sent. Nothing is written to disk
 // unless --save names a directory.
 //
+// The Claude Code plugin runs this without anyone typing it: ./send-hook.ts, which hears how it went
+// through `tell`.
+//
 // Exit codes as `dunstan check`: 0 pass, 1 fail, 2 unverifiable, 3 a stop or an error. `skipped`
 // (the service checked nothing) exits 2 and says so: it is never a pass.
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { CHECKER_VERSION } from '../record/checker.js';
 import type { BranchCommit } from '../sessionlog/trim.js';
@@ -136,7 +147,7 @@ const PLAIN_NAME = /^[A-Za-z0-9._-]{1,200}$/;
 const plainName = (n: unknown): n is string =>
   typeof n === 'string' && PLAIN_NAME.test(n) && n !== '.' && n !== '..';
 
-function defaultGh(env: CliIo['env']): GhRunner {
+export function defaultGh(env: CliIo['env']): GhRunner {
   // gh is given the environment without the key: it has no use for it.
   const { DUNSTAN_KEY: _key, ...rest } = env;
   return (args, cwd) => {
@@ -147,6 +158,7 @@ function defaultGh(env: CliIo['env']): GhRunner {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         maxBuffer: 16 * 1024 * 1024,
+        timeout: 60_000,
       });
       return { status: 'ok', stdout };
     } catch (e) {
@@ -178,6 +190,10 @@ function endpoint(env: CliIo['env']): string | null {
   return loopback ? url.href : null;
 }
 
+// What a send reads of the pull request with `gh pr view --json`.
+export const NO_PULL_REQUEST = /no (open )?pull requests? found/i;
+export const PULL_FIELDS = 'number,url,headRefOid,body,state,mergeCommit';
+
 interface PullView {
   number: number;
   repository: string;
@@ -206,7 +222,7 @@ function pullView(result: GhResult): PullView | null {
   }
 }
 
-const signedOut = (r: GhResult) =>
+export const signedOut = (r: GhResult) =>
   r.status === 'failed' &&
   (r.exitCode === 4 || /gh auth login|not logged in|authentication/i.test(r.stderr));
 
@@ -218,24 +234,145 @@ function realpathOr(path: string): string {
   }
 }
 
+// The folder git keeps a checkout's repository in, which all its worktrees share, or null.
+function commonDir(folder: string): string | null {
+  try {
+    if (!statSync(folder).isDirectory()) return null;
+    const r = git(folder, ['rev-parse', '--git-common-dir']);
+    return r.ok ? realpathOr(resolve(folder, r.stdout.trim())) : null;
+  } catch {
+    // Gone, or not to be entered.
+    return null;
+  }
+}
+
 // The repository's top level and its worktrees, as given and as the file system resolves them,
 // longest first: a path in a worktree kept inside the repository (.claude/worktrees/one) belongs to
-// that worktree, and the first root that holds a path is the one it is made relative to.
-function repositoryRoots(toplevel: string): string[] {
+// that worktree, and the first root that holds a path is the one it is made relative to. A folder git
+// still lists as a worktree, where another repository is now, is no root. With `strict` neither is one
+// that is gone: another repository can have been there since, and left nothing that shows it.
+function repositoryRoots(toplevel: string, strict: boolean): string[] {
   const list = git(toplevel, ['worktree', 'list', '--porcelain']);
+  const own = commonDir(toplevel);
   const worktrees = list.ok
     ? list.stdout
         .split('\n')
         .filter((l) => l.startsWith('worktree '))
         .map((l) => l.slice('worktree '.length))
+        .filter((p) => (existsSync(p) ? own !== null && commonDir(p) === own : !strict))
     : [];
   return [...new Set([toplevel, ...worktrees].flatMap((p) => [resolve(p), realpathOr(p)]))].sort(
     (a, b) => b.length - a.length,
   );
 }
 
+// Where Claude Code keeps the worktrees it makes, and removes when their agent ends.
+const AGENT_WORKTREE = /^\.claude\/worktrees\/[^/]+(?:\/|$)/;
+
+const REPOSITORY_MARKS = ['.git', '.jj', '.hg', '.svn'];
+// Whether anything is there, a link that leads nowhere included. What cannot be looked at counts.
+const isThere = (path: string): boolean => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (e) {
+    const { code } = e as NodeJS.ErrnoException;
+    return code !== 'ENOENT' && code !== 'ENOTDIR';
+  }
+};
+const holdsRepository = (folder: string) =>
+  REPOSITORY_MARKS.some((mark) => isThere(join(folder, mark))) ||
+  // A bare repository, as git knows one.
+  ['HEAD', 'objects', 'refs'].every((name) => existsSync(join(folder, name)));
+
+// Whether a path is this repository's, not one of a repository kept inside it: between it and the
+// root no folder holds a repository of its own, and none is a submodule of the index or the branch,
+// checked out or not. A link is followed: what it leads to must be this repository's too.
+//
+// A folder that is gone cannot say whether it was a repository of its own. With `strict`, for a send
+// no person starts or reads first, it counts only if the branch holds it, there or in a worktree
+// Claude Code made. What the disk no longer shows cannot be told: a folder that held another
+// repository, and is now an ordinary folder, or is gone from where Claude Code keeps its worktrees.
+function ownership(
+  toplevel: string,
+  roots: readonly string[],
+  commits: readonly string[],
+  strict: boolean,
+): Branch['owns'] {
+  // Letter case does not tell two folders apart on every file system.
+  const submodules = new Set<string>();
+  const folders = new Set<string>(['']);
+  const entries = (args: string[]) => {
+    const r = git(toplevel, args);
+    if (!r.ok) throw new TemplateError(`git ${args[0]} does not list the repository's folders`);
+    for (const line of r.stdout.split('\0')) {
+      const path = line.slice(line.indexOf('\t') + 1);
+      if (line.startsWith('160000 ')) submodules.add(path.toLowerCase());
+      else if (line.startsWith('040000 ')) folders.add(path);
+    }
+  };
+  for (const c of commits) entries(['ls-tree', '-r', '-d', '-z', c]);
+  entries(['ls-files', '-s', '-z']);
+  const sources = [
+    ['-f', join(toplevel, '.gitmodules')],
+    ...[...commits, ''].map((c) => ['--blob', `${c}:.gitmodules`]),
+  ];
+  for (const source of sources) {
+    const r = git(toplevel, ['config', '-z', ...source, '--get-regexp', '^submodule\\..*\\.path$']);
+    for (const entry of r.ok ? r.stdout.split('\0') : []) {
+      const path = entry.slice(entry.indexOf('\n') + 1).replace(/\/+$/, '');
+      if (path !== '') submodules.add(path.toLowerCase());
+    }
+  }
+  // The path in the repository, whichever root holds it, one of Claude Code's gone worktrees included.
+  const inRepository = (path: string): string | null => {
+    const root = roots.find((r) => path === r || path.startsWith(`${r}${sep}`));
+    if (root === undefined) return null;
+    return relative(root, path).split(sep).join('/').replace(AGENT_WORKTREE, '');
+  };
+  const memo = <T>(answer: (path: string) => T) => {
+    const known = new Map<string, T>();
+    return (path: string): T => {
+      if (!known.has(path)) known.set(path, answer(path));
+      return known.get(path) as T;
+    };
+  };
+  const reaches = memo((path: string): boolean => {
+    if (roots.includes(path)) return true;
+    if (dirname(path) === path || holdsRepository(path)) return false;
+    const rel = inRepository(path);
+    return rel !== null && !submodules.has(rel.toLowerCase()) && reaches(dirname(path));
+  });
+  // As the file system resolves it, as far as it exists; null under a link that leads nowhere.
+  const real = memo((path: string): string | null => {
+    if (existsSync(path) || dirname(path) === path) return realpathOr(path);
+    if (isThere(path)) return null;
+    const parent = real(dirname(path));
+    return parent === null ? null : join(parent, basename(path));
+  });
+  const ownsFolder = memo((folder: string): boolean => {
+    const resolved = real(folder);
+    if (resolved === null || !reaches(folder) || !reaches(resolved)) return false;
+    return !strict || existsSync(folder) || folders.has(inRepository(folder) ?? '..');
+  });
+  return (given, kind) => {
+    const path = resolve(given);
+    if (kind === 'folder') return ownsFolder(path);
+    // A file written and since removed is judged by its folder; one that is a link, by its target.
+    if (!ownsFolder(dirname(path)) || !reaches(path)) return false;
+    const resolved = real(path);
+    return resolved !== null && reaches(resolved);
+  };
+}
+
 // What `trimmed` weighs a session against: the commits, when the branch starts and what it changes.
-function branchOf(toplevel: string, base: string, commits: readonly BranchCommit[]): Branch {
+function branchOf(
+  toplevel: string,
+  base: string,
+  commits: readonly BranchCommit[],
+  roots: readonly string[],
+  strict: boolean,
+): Branch {
   const start = git(toplevel, ['merge-base', base, 'HEAD']).stdout.trim();
   const time = git(toplevel, ['show', '-s', '--no-show-signature', '--format=%ct', start]);
   const files = git(toplevel, ['diff', '--name-only', '--no-renames', '-z', start, 'HEAD']);
@@ -251,6 +388,7 @@ function branchOf(toplevel: string, base: string, commits: readonly BranchCommit
       const inTree = (commit: string) => git(toplevel, ['cat-file', '-e', `${commit}:${rel}`]).ok;
       return !existsSync(dir) && !inTree(start) && !inTree('HEAD');
     },
+    owns: ownership(toplevel, roots, [start, 'HEAD'], strict),
   };
 }
 
@@ -361,7 +499,28 @@ function causeCode(e: unknown): string {
   return typeof code === 'string' && /^[A-Z_]{1,40}$/.test(code) ? code : 'NETWORK_ERROR';
 }
 
-export async function send(args: string[], io: CliIo): Promise<number> {
+// What a run came to, for a caller that is not a person reading the output (./send-hook.ts). `code`
+// is the service's error code, or one of the reasons for stopping that such a caller treats apart:
+// no_pull_request, other_head, no_session, unreachable, unreadable_answer; or `stopped`.
+export type SendOutcome =
+  | {
+      kind: 'verdict';
+      pullRequest: number;
+      verdict: Verdict;
+      sentence: string;
+      record: string | null;
+    }
+  | { kind: 'skipped'; pullRequest: number; sentence: string }
+  | { kind: 'stopped'; code: string; sentence: string };
+
+export async function send(
+  args: string[],
+  io: CliIo,
+  tell: (outcome: SendOutcome) => void = () => {},
+  // For a send no person starts, or reads before it goes: the ids of the only sessions it may send.
+  only?: ReadonlySet<string>,
+): Promise<number> {
+  const byItself = only !== undefined;
   const { values } = parseArgs({
     args,
     strict: true,
@@ -376,8 +535,9 @@ export async function send(args: string[], io: CliIo): Promise<number> {
   });
   const dryRun = values['dry-run'] === true;
   const out = (lines: string[]) => io.out(`${lines.join('\n')}\n`);
-  const stop = (text: string) => {
+  const stop = (text: string, code = 'stopped') => {
     io.err(`dunstan send: ${text}\n`);
+    tell({ kind: 'stopped', code, sentence: text.split('\n')[0] as string });
     return EXIT.error;
   };
   const command = (extra: string[]) => [SEND, ...args, ...extra].join(' ');
@@ -419,7 +579,7 @@ export async function send(args: string[], io: CliIo): Promise<number> {
     );
   }
   const gh = io.gh ?? defaultGh(io.env);
-  const fields = ['--json', 'number,url,headRefOid,body,state,mergeCommit'];
+  const fields = ['--json', PULL_FIELDS];
   const given = values.pr === undefined ? undefined : Number(values.pr);
   const asked =
     given === undefined
@@ -438,9 +598,10 @@ export async function send(args: string[], io: CliIo): Promise<number> {
         `the GitHub CLI (gh) is not signed in, so the pull request is not known: nothing was sent. Sign in (gh auth login), or name it:\n${fill}`,
       );
     }
-    if (asked.status === 'failed' && /no (open )?pull requests? found/i.test(asked.stderr)) {
+    if (asked.status === 'failed' && NO_PULL_REQUEST.test(asked.stderr)) {
       return stop(
         `gh finds no pull request for this branch: nothing was sent. Open one (gh pr create), or name it:\n${fill}`,
+        'no_pull_request',
       );
     }
     if (view === null) {
@@ -463,6 +624,7 @@ export async function send(args: string[], io: CliIo): Promise<number> {
   if (view !== null && view.head !== head) {
     return stop(
       `HEAD here is ${head}, but pull request #${number}'s head on GitHub is ${view.head}: nothing was sent. Push this branch, or check out ${view.head}, then run ${SEND} again.`,
+      'other_head',
     );
   }
 
@@ -498,8 +660,8 @@ export async function send(args: string[], io: CliIo): Promise<number> {
       `the branch has no commit since ${base}: nothing was sent. Commit and push, then run ${SEND} again.`,
     );
   }
-  const branch = branchOf(toplevel, base, commits);
-  const roots = repositoryRoots(toplevel);
+  const roots = repositoryRoots(toplevel, byItself);
+  const branch = branchOf(toplevel, base, commits, roots, byItself);
   const header = [
     `dunstan send: ${repository} pull request #${number} (${given === undefined ? 'gh names it for this branch' : '--pr names it'})`,
     `  head: ${head}, on the remote`,
@@ -537,7 +699,12 @@ export async function send(args: string[], io: CliIo): Promise<number> {
   } else {
     const configDir = io.env.CLAUDE_CONFIG_DIR || join(io.env.HOME || homedir(), '.claude');
     const projectsDir = join(configDir, 'projects');
-    const found = findSessions({ projectsDir, roots, branch });
+    const found = findSessions({
+      projectsDir,
+      roots,
+      branch,
+      ...(only === undefined ? {} : { only }),
+    });
     candidates = found.sessions;
     notes = discoveryNotes(found);
     if (found.folders.length > 0) header.push(lookedIn(found.folders));
@@ -558,6 +725,7 @@ export async function send(args: string[], io: CliIo): Promise<number> {
           '  name a transcript:',
           `  ${SEND} --from ${folder}/<session>.jsonl`,
         ].join('\n'),
+        'no_session',
       );
     }
   }
@@ -652,11 +820,13 @@ export async function send(args: string[], io: CliIo): Promise<number> {
   } catch (e) {
     return stop(
       `the service at ${new URL(url).origin} could not be reached (${causeCode(e)}): nothing was checked. Check your connection, then run ${SEND} again.`,
+      'unreachable',
     );
   }
   if (response.status >= 300 && response.status < 400) {
     return stop(
       `the service answered with a redirect (${response.status}), which dunstan send does not follow: nothing was checked. Run ${SEND} again later; if it repeats, write to team@barglabs.ai.`,
+      'unreadable_answer',
     );
   }
   let answer: Record<string, unknown>;
@@ -667,6 +837,7 @@ export async function send(args: string[], io: CliIo): Promise<number> {
   } catch {
     return stop(
       `the service answered HTTP ${response.status} with nothing dunstan send can read: nothing was checked. Run ${SEND} again; if it repeats, write to team@barglabs.ai.`,
+      'unreadable_answer',
     );
   }
 
@@ -691,6 +862,7 @@ export async function send(args: string[], io: CliIo): Promise<number> {
     }
     saveLogs(chosen.map((s) => s.uri));
     io.err(`dunstan send: ${line} (HTTP ${response.status}, ${code})\n`);
+    tell({ kind: 'stopped', code, sentence: line });
     if (saved.length > 0) out(saved.map((p) => `saved: ${p}`));
     return EXIT.error;
   }
@@ -699,6 +871,7 @@ export async function send(args: string[], io: CliIo): Promise<number> {
     const reason = typeof answer.reason === 'string' ? answer.reason : '';
     const words = SKIPPED[reason] ?? `the service gave the reason ${printable(reason)}.`;
     saveLogs(chosen.map((s) => s.uri));
+    tell({ kind: 'skipped', pullRequest: number, sentence: words });
     out(['', `skipped: nothing was checked. ${words}`, ...saved.map((p) => `saved: ${p}`)]);
     return EXIT.unverifiable;
   }
@@ -707,6 +880,7 @@ export async function send(args: string[], io: CliIo): Promise<number> {
   if (answer.status !== 'checked' || typeof verdict !== 'string' || !VERDICTS.includes(verdict)) {
     return stop(
       `the service answered HTTP ${response.status} with nothing dunstan send can read: nothing was checked. Run ${SEND} again; if it repeats, write to team@barglabs.ai.`,
+      'unreadable_answer',
     );
   }
   let fromLogs = false;
@@ -726,12 +900,15 @@ export async function send(args: string[], io: CliIo): Promise<number> {
     typeof answer.claimsTable === 'string'
       ? answer.claimsTable.replace(/[^\x20-\x7e\n]/g, '?')
       : '';
-  const lines = [
-    '',
-    `verdict: ${verdict}`,
-    verdictSentence(verdict as Verdict, fromLogs, chosen.length),
-    recordLine,
-  ];
+  const meaning = verdictSentence(verdict as Verdict, fromLogs, chosen.length);
+  tell({
+    kind: 'verdict',
+    pullRequest: number,
+    verdict: verdict as Verdict,
+    sentence: meaning,
+    record: id === null ? null : `${KEYS}/records/${id}`,
+  });
+  const lines = ['', `verdict: ${verdict}`, meaning, recordLine];
   if (table.trim() !== '') lines.push('', table.replace(/\n$/, ''));
 
   const problems: string[] = [];

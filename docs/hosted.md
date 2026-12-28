@@ -455,7 +455,9 @@ DUNSTAN_KEY=... npx -y dunstan send
   and no other folder's file is opened. The first working directory a transcript in them
   names decides whose it is: when that is outside the repository, it is read no further and left
   out. A session that started in the repository and later ran something elsewhere is kept, and its
-  paths outside the repository are dropped. When the agent worked in a worktree inside the
+  paths outside the repository are dropped. A repository kept inside this one (a submodule, a
+  clone) counts as outside: a session that started in it is left out, and paths in it are dropped.
+  When the agent worked in a worktree inside the
   repository that has since been removed, its paths are read relative to that worktree, and the
   output says so. A session is sent when git confirms that it made at least one
   commit on the branch, or when it wrote a file the branch changes, after the commit the
@@ -503,7 +505,64 @@ failure and redirect cases. `hosted/test/send.test.ts` posts a made session to t
 handler under the emulator and gets `pass`. Not tested on Windows: the converter maps only
 `/`-rooted paths, so written paths would be dropped there.
 
-The longer way, by hand: a Claude Code transcript is not a session log. Convert it first, on the
+###### Without typing it
+
+The Claude Code plugin ([`plugins/dunstan/`](../plugins/dunstan/)) can run `dunstan send` for you. It
+asks for two settings when you enable it, and sends nothing until both are filled in:
+
+- **Cejel key**: from <https://app.cejel.ai> (Keys). Claude Code keeps it in its credential store.
+- **Repositories to send for**: `owner/name`, separated by commas, or `owner/*`. A repository not
+  named here is never sent, whatever the key is for. A repository kept inside a named one, such as a
+  submodule, counts as another repository.
+
+  That is decided on your machine, once for each session, when the session starts and before any tool
+  in it runs: git says which repository the folder it starts in belongs to. The plugin keeps that
+  answer in its data folder, as a file named by the session's id. For a repository not named here it
+  keeps an empty one. Only a session kept as a named repository's is opened later, so what becomes of
+  its folder afterwards changes nothing.
+
+  **What is not sent for that reason, and nothing says so:** a session that started before both
+  settings were filled in, before `origin` named the repository as it is named on GitHub now, or when
+  git did not answer (it is not installed, it refuses the folder, or it took over 3 seconds); a
+  fork of a session, which is what Claude Code makes when a conversation is branched or moved to the
+  background; a session whose id was also used in another repository; and a session for which the
+  plugin's step at the start was cut off, came late, or could not write in its data folder. Start a
+  new session, or type `dunstan send`. A path in a folder
+  that is gone is left out too, unless the branch holds the folder, there or in a worktree Claude Code
+  made.
+
+  **What it cannot tell:** a sub-agent that worked, or a file written, in a folder inside a named
+  repository that held another repository then and no longer shows it. A named repository's own
+  session can then carry that path, or that sub-agent's work, if it also matches the branch. When a
+  named repository's own session also works in another repository, the paths there are left out, and
+  the tool names, ids, times and command kinds of that work are sent with the rest.
+
+Then, each time Claude Code finishes a turn, `dunstan send-hook` runs in a process of its own, and
+Claude Code does not wait for it. When the branch has a pull request and its head commit is pushed,
+it does what `dunstan send` does, with the same data and the same limits, once for each head commit.
+An answer that may change by itself (no network, a check in progress) is tried again after a later
+turn, three times at most. When the key was refused, the commit is sent after you change the setting and the next turn ends.
+When GitHub does not show the pull request, it says so once and asks again after each turn. When git does not know the remote's default branch, it says
+so once.
+
+- **Where the answer is.** Claude Code shows it at your next message, at the end of the next turn or
+  when a session starts, whichever is first. It is also one line in `send.log` in the plugin's data
+  folder (`~/.claude/plugins/data/`), and the record is on <https://app.cejel.ai>. The key is in none
+  of them.
+- **The pull request** is the one the GitHub CLI names. Without the CLI, or signed out of it, it is
+  the open pull request whose head is this commit, from GitHub's API, read with the plugin's GitHub
+  token when you gave one. A private repository needs the CLI or the token.
+- **`claude -p`** works the same way: the send goes on after Claude Code exits. In CI, a machine that
+  is taken away at once can still cut it short, so there run `dunstan send` as a step.
+- **What it does not cover.** Agents other than Claude Code, and a session started outside the
+  repository's folder. Not tested on Windows.
+- **To stop it**, empty either setting, or take the repository off the list.
+
+`src/cli/send-hook.test.ts` holds each of these but what Claude Code itself does.
+
+###### By hand
+
+A Claude Code transcript is not a session log. Convert it first, on the
 machine the agent ran on, in the repository's checkout:
 
 ```sh

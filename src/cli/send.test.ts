@@ -638,6 +638,7 @@ describe('dunstan send: which sessions', () => {
         startTime: Date.parse('2026-12-24T09:00:00Z') / 1000,
         files: new Set(['src/a.ts']),
         isGone: () => false,
+        owns: () => true,
       },
       files,
     });
@@ -671,6 +672,11 @@ describe('dunstan send: which sessions', () => {
     wtGit(['add', '-A'], '2026-12-24T10:05:00Z');
     wtGit(['commit', '-q', '-m', 'w'], '2026-12-24T10:05:00Z');
     f.repo.git(['merge', '-q', '--ff-only', 'agent']);
+    // One git still lists, where a file is now: it is no worktree, and stops nothing.
+    const filed = join(realpathSync(temp('dunstan-send-wt-')), 'filed');
+    f.repo.git(['worktree', 'add', '-q', '--detach', filed, 'main']);
+    rmSync(filed, { recursive: true });
+    writeFileSync(filed, 'a file');
     const sha = f.repo.git(['rev-parse', 'HEAD']);
     const calls: ToolCall[] = [
       {
@@ -1228,6 +1234,7 @@ describe("dunstan send: a sub-agent's work (issue #236)", () => {
       startTime: Date.parse('2026-12-24T09:00:00Z') / 1000,
       files: new Set(['src/a.ts']),
       isGone: () => false,
+      owns: () => true,
     };
     const session = (calls: ToolCall[]) =>
       trimmed(transcript('session-one', calls, { cwd: '/r' }), ['/r'], branch) as FoundSession;
