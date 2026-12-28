@@ -53,7 +53,10 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'dunstan-mcp-'));
 });
 
-async function connect(s: Scenario = scenario(), env = { GITHUB_TOKEN: 'test-token' }) {
+async function connect(
+  s: Scenario = scenario(),
+  env: Record<string, string> = { GITHUB_TOKEN: 'test-token' },
+) {
   const fake = fakeGitHub(s);
   let err = '';
   const server = createDunstanMcpServer({
@@ -239,6 +242,19 @@ describe('dunstan_check_handback', () => {
     expect(JSON.parse(text[2] as string).predicate.rerun.offline).toBe(
       'dunstan verify record.json',
     );
+  });
+
+  it('resolves a relative outPath against the folder the plugin names, which it is not started in', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dunstan-mcp-'));
+    const { call } = await connect(scenario(), { DUNSTAN_MCP_DIRECTORY: dir });
+    const { text } = await call({
+      repository: REPO,
+      pullRequest: 7,
+      block: BLOCK,
+      outPath: 'here.json',
+    });
+    expect(text[0]).toContain(`record: ${join(dir, 'here.json')}`);
+    expect(existsSync(join(dir, 'here.json'))).toBe(true);
   });
 
   it('never overwrites a file at outPath', async () => {

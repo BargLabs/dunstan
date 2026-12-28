@@ -52,13 +52,16 @@ export async function renameInstallation(db: Database, id: number, account: stri
 }
 
 // What an API key (by its hash) grants: its installation, unless that is being deleted; when the key
-// stops working (null: never); the one repository it works for (null: every repository in the
-// installation); and the installation's plan and trial end (migrations 0003 and 0004). Whether it
-// has expired, and what the plan means now, are the caller's to decide, by the Worker's clock.
+// stops working (null: never); the repositories it works for (keyCovers); and the installation's plan
+// and trial end (migrations 0003 and 0004). Whether it has expired, and what the plan means now, are
+// the caller's to decide, by the Worker's clock.
 export interface KeyGrant {
   installation: Installation;
   expiresAt: Date | null;
+  // The one repository it works for on Free and the trial; null: it names none.
   repository: string | null;
+  // Those it works for on a paid plan; null: `repository` alone (migration 0007).
+  repositories: readonly string[] | null;
   plan: string;
   trialEndsAt: string | null;
 }
@@ -67,7 +70,7 @@ export async function installationForKey(db: Database, keyHash: string): Promise
   const row = await db
     .prepare(
       'SELECT i.id, i.account, i.retention_days, i.deleting, i.plan, i.trial_ends_at, ' +
-        'k.expires_at, k.repository ' +
+        'k.expires_at, k.repository, k.repositories ' +
         'FROM api_keys k JOIN installations i ON i.id = k.installation_id ' +
         'WHERE k.key_hash = ? AND i.deleting = 0',
     )
@@ -78,6 +81,7 @@ export async function installationForKey(db: Database, keyHash: string): Promise
         trial_ends_at: string | null;
         expires_at: string | null;
         repository: string | null;
+        repositories: string | null;
       }
     >();
   if (row === null) return null;
@@ -85,6 +89,7 @@ export async function installationForKey(db: Database, keyHash: string): Promise
     installation: { id: row.id, account: row.account, retentionDays: row.retention_days },
     expiresAt: row.expires_at === null ? null : new Date(row.expires_at),
     repository: row.repository,
+    repositories: row.repositories === null ? null : (JSON.parse(row.repositories) as string[]),
     plan: row.plan,
     trialEndsAt: row.trial_ends_at,
   };
@@ -100,6 +105,19 @@ export function keyLive(expiresAt: Date | null, now: Date): boolean {
 // name without regard to case.
 export function keyCoversRepository(bound: string | null, repository: string): boolean {
   return bound === null || bound.toLowerCase() === repository.toLowerCase();
+}
+
+// Whether a key works for `repository`: the check's rule and the record read's. On a paid plan, for the
+// repositories chosen when it was made; on every other, for the one it names. A key that names none was
+// issued by Barg Labs for the whole installation (check.ts refuses it on Free and the trial).
+export function keyCovers(
+  grant: Pick<KeyGrant, 'repository' | 'repositories'>,
+  repository: string,
+  paid: boolean,
+): boolean {
+  return paid && grant.repositories !== null
+    ? grant.repositories.some((r) => keyCoversRepository(r, repository))
+    : keyCoversRepository(grant.repository, repository);
 }
 
 // ---------------------------------------------------------------- records

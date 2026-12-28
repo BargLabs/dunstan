@@ -212,6 +212,13 @@ describe('list-keys.ts', () => {
       second.hash.slice(0, 12),
     ]);
 
+    await db
+      .prepare('UPDATE api_keys SET repositories = ? WHERE installation_id = ?')
+      .bind('["example-org/example-repo","example-org/b"]', INSTALLATION)
+      .run();
+    const listed = formatKeyRows((await db.prepare(listKeysSql(null)).all<KeyRow>()).results);
+    expect(listed.split('\n')[1]?.split('\t')[4]).toBe('example-org/example-repo,example-org/b');
+
     const one = (await db.prepare(listKeysSql(2)).all<KeyRow>()).results;
     expect(one.map((r) => r.installation_id)).toEqual([2]);
   });

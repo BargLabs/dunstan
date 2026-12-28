@@ -51,7 +51,7 @@ describe('one version everywhere', () => {
     const version = pkg.version;
     expect(CHECKER_VERSION).toBe(version);
     expect(plugin.version).toBe(version);
-    expect(mcp.mcpServers.dunstan.args).toEqual(['-y', `dunstan@${version}`, 'mcp']);
+    expect(mcp.mcpServers.dunstan.args.at(-1)).toBe(`dunstan@${version}`);
     expect(server.version).toBe(version);
     expect(server.packages.map((p: { version: string }) => p.version)).toEqual([version]);
   });
@@ -130,8 +130,10 @@ describe('the plugin', () => {
     expect(plugin.userConfig.gitlab_token.description).toMatch(/read_api/);
     expect(plugin.userConfig.gitlab_token.description).toMatch(/only to the GitLab host/);
     expect(mcp.mcpServers.dunstan).toEqual({
-      command: 'npx',
-      args: ['-y', `dunstan@${pkg.version}`, 'mcp'],
+      command: 'node',
+      // Never npx itself: it would run in the repository (src/mcp/plugin-start.test.ts).
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Claude Code's plugin folder, literal
+      args: ['${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs', `dunstan@${pkg.version}`],
       env: {
         // biome-ignore lint/suspicious/noTemplateCurlyInString: Claude Code's user_config placeholder, literal
         GITHUB_TOKEN: '${user_config.github_token}',

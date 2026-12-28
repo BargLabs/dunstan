@@ -87,7 +87,7 @@ import {
   installationActive,
   installationForKey,
   type KeyGrant,
-  keyCoversRepository,
+  keyCovers,
   keyLive,
   putRecord,
 } from './store.js';
@@ -392,12 +392,11 @@ export async function authenticate(request: Request, env: Env, now: Date): Promi
   return grant;
 }
 
-// A key bound to one repository is refused for any other, before GitHub is asked about it. On a paid
-// plan the key works for every repository in the installation; on Free and during the trial it must
-// name its one repository, and an unbound key (one issued before plans, on an installation that went
+// A key is refused for a repository it is not for, before GitHub is asked about it. On a paid plan it
+// works for the repositories chosen when it was made; on Free and during the trial it must name its one
+// repository, and an unbound key (one issued before plans, on an installation that went
 // back to Free) is refused with 402 until it has one. Its key row is left as it is.
 export function requireRepository(grant: KeyGrant, repository: string, plan: EffectivePlan): void {
-  if (plan === 'paid') return;
   if ((plan === 'free' || plan === 'trial') && grant.repository === null) {
     throw new HttpError(
       402,
@@ -405,7 +404,7 @@ export function requireRepository(grant: KeyGrant, repository: string, plan: Eff
       'on the Free plan and the trial an API key works for one repository, and this key names none',
     );
   }
-  if (!keyCoversRepository(grant.repository, repository)) {
+  if (!keyCovers(grant, repository, plan === 'paid')) {
     throw new HttpError(
       403,
       'key_not_for_repository',

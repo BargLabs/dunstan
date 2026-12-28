@@ -49,7 +49,7 @@ days; at the end of the trial the same key carries on, on Free, without expiring
 | --- | --- | --- |
 | Trial, 30 days | one | no limit |
 | Free | one | 20 |
-| Pro, Team, Regulated | every repository in the installation | as your order or subscription says; the check is not stopped |
+| Pro, Team, Regulated | every repository in the installation; each key works for the ones you choose for it | as your order or subscription says; the check is not stopped |
 
 An installation set up before plans, with a key Barg Labs issued, keeps working as it did until its
 plan is changed: none of the selection or limits below apply to it.
@@ -119,7 +119,8 @@ A `do not check` label excludes a pull request from both.
 - **One record a change, at merge.** Pushes and edits before the merge make none, and a pull request
   that never merges makes none. A commit pushed straight to a branch is not a pull request and gets
   none.
-- **Plans.** On Pro, Team and Regulated it works for every repository in the installation. On Free
+- **Plans.** On Pro, Team and Regulated it works for every repository in the installation, whatever
+  your keys name. On Free
   and in the trial it works for the repository your key names, and goes on working if that repository
   is renamed after you turn it on. A change with a checked claim takes one of the month's 20 slots
   like any other. At the limit no record is made.
@@ -232,7 +233,7 @@ installation token for the named repository only, with the same read permissions
 | --- | --- | --- |
 | The signed record and its signature | R2, in the EU jurisdiction | Your installation's retention: 90 days by default, down to 0 |
 | Your installation: its id, the account login, its retention | D1 | Until you uninstall the App |
-| Your API keys, as SHA-256 hashes, each with its expiry and the repository it is for, if any | D1 | Until it expires, is revoked, or you uninstall the App |
+| Your API keys, as SHA-256 hashes, each with its expiry and the repositories it is for, if any | D1 | Until it expires, is revoked, or you uninstall the App |
 | Your installation's plan and trial end | D1 | Until you uninstall the App |
 | The usage ledger: for each pull request the service made a record for, its repository (name and GitHub id; the name is written `owner/name@id` once another repository has it) and number, the first and last record ids and how many records, whether any checked a claim, which selection signals were read and which matched, and its merge time once read | D1 | Until you uninstall the App, whatever your retention, since usage and the Free limit are counted from it |
 | Automatic records: each repository they are on for (its id, name and the choice made) | D1 | Until they are turned off or you uninstall the App |
@@ -615,8 +616,8 @@ Errors are HTTP errors, `{"error": {"code", "message"}}`, and never carry a verd
 (`key_expired`), `402` the Free limit is reached (`allowance_exhausted`, below) or a key that names
 no repository on Free or the trial (`repository_required_on_free`), `403` the installation cannot
 be used, or the key is for another repository (`key_not_for_repository`; owner and name are
-compared without regard to case; on a paid plan a key works for every repository in the
-installation), `404` a repository or pull request the installation cannot read, `409` a pull
+compared without regard to case; on a paid plan a key works for the repositories chosen when it was
+made, and on Free and the trial for one), `404` a repository or pull request the installation cannot read, `409` a pull
 request that moved while it was checked and again when checked once more (`pull_request_moved`,
 spec section 6) or another check holding this pull request or the last free slot
 (`check_in_progress`; try again shortly), `413` a body over 1 MiB (with session logs, above: a body
@@ -647,8 +648,8 @@ hosted check is a required check, merges wait until a slot is free or the plan c
 ### `GET /v0.1/records/:id`
 
 A stored record, within retention, for the installation the key belongs to:
-`{id, record, signature, rerun, expiresAt}`. A key for one repository reads that repository's
-records only, unless the installation is on a paid plan; any other answers `404`. An expired key gets `401` `key_expired` here too.
+`{id, record, signature, rerun, expiresAt}`. A key reads the records of the repositories it works for;
+any other answers `404`. An expired key gets `401` `key_expired` here too.
 
 ### `GET /v0.1/health`
 

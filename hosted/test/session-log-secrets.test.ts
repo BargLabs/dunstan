@@ -29,7 +29,7 @@ import {
   webhook,
 } from './support.js';
 
-const CHECKER = { name: 'dunstan', version: '0.1.35', digest: { sha256: 'e'.repeat(64) } };
+const CHECKER = { name: 'dunstan', version: '0.1.36', digest: { sha256: 'e'.repeat(64) } };
 const secrets = postedFixtureLog('fake-secrets.json');
 const refused = postedFixtureLog('fake-secrets-events.json');
 const NEEDLES = [...secretNeedles(), secrets.bytes, refused.bytes];

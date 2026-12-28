@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "dunstan": {
-      "command": "npx",
-      "args": ["-y", "dunstan@0.1.35", "mcp"],
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/start.mjs", "dunstan@0.1.36"],
       "env": {
         "GITHUB_TOKEN": "${user_config.github_token}",
         "GITLAB_TOKEN": "${user_config.gitlab_token}"
