@@ -21,7 +21,8 @@ record you can re-run on your own machine for the same verdict.
 
 It is opt-in, per installation of the App. The CLI, the GitHub Action and the MCP self-check do not
 use it and do not need it: nothing leaves your runner unless you call this API, which only
-`dunstan send` does. An administrator can also have the service make a record of each merged pull
+`dunstan send` does, and the Claude Code plugin once its two sending settings are filled in
+([Without typing it](#without-typing-it)). An administrator can also have the service make a record of each merged pull
 request by itself ([Automatic records](#automatic-records)); that is off until they turn it on. Dunstan returns
 evidence, not a gate: the hosted tier writes no check run and comments on nothing. Your own Action
 or gate decides what blocks.
@@ -137,11 +138,14 @@ counts it in the month it merged. Otherwise it drops the notice: nothing of it i
 
 ## What is read
 
-For the one pull request named in a request, and nothing else, the App reads:
+For the one pull request named in a request, or that [automatic records](#automatic-records) check, the
+App reads what is in this table. Two reads concern something else. On Free, at the month's limit, it
+reads the state of the pull requests that hold a slot ([The Free limit](#plans)). And once a day it
+asks whether each installation still exists.
 
 | What | GitHub route |
 | --- | --- |
-| The pull request: state, merged, merge time, head and merge commit ids, changed-file count | `GET /repos/{o}/{r}/pulls/{n}` |
+| The pull request: state, merged, merge time, head and merge commit ids, changed-file count; and its description, author and labels, for the signals that an agent wrote it | `GET /repos/{o}/{r}/pulls/{n}` |
 | The changed-file paths and statuses | `GET /repos/{o}/{r}/pulls/{n}/files` |
 | The issues the pull request closes | GraphQL `closingIssuesReferences` (one fixed query) |
 | For a `closes` target that exists and is not among those: whether it is an issue or a pull request, its state, and the closer (a pull request or a commit id) and time of each of its ClosedEvents; and the pull request's base branch, the repository's default branch and the pull request's commit ids (spec 0.1.4; `baseRefName` and `commits` are also read for session logs in D.17 and valid `dunstan-review` blocks in D.18) | GraphQL `issueOrPullRequest { timelineItems(itemTypes: [CLOSED_EVENT]) }` and `pullRequest { baseRefName commits }` (two fixed queries) |
@@ -212,15 +216,27 @@ each of those is refused, and that the allowlist is the only path from the hoste
 network; `hosted/test/privacy.test.ts` proves that nothing of the path query's answer but the type
 reaches a record.
 
-Three answers GitHub gives on the admitted routes carry more than Dunstan reads, and you should know
-it: the compare answers include the commits' messages, their author and committer names and emails,
-and the diff of each changed file; the git commit answer includes its message and author and
-committer names and emails; and the REST commit answer (`commits/{sha}?per_page=100&page={n}`)
-includes its message, author and committer names and emails, and each file's patch. The Worker reads
-`behind_by`, commit SHAs and parents, and changed-file paths from compare, existence from the git
-commit, and changed-file paths from the REST commit. It keeps none of the rest: the record holds the
-SHA-256 of each response body as received, never the body. `hosted/test/privacy.test.ts` proves no
-name, email, patch or message reaches a record, a stored object or a response. Running the check
+**GitHub's answers on the admitted routes carry more than Dunstan reads, changed lines of code
+included,** and you should know it:
+
+| Answer | What else it carries | What the Worker reads from it |
+| --- | --- | --- |
+| The list of changed files (`pulls/{n}/files`) | Each file's patch: its changed lines | Paths and statuses |
+| Compare | Each changed file's patch; the commits' messages, their author and committer names and emails, and GitHub usernames | `behind_by`, commit SHAs and parents, changed-file paths |
+| The REST commit (`commits/{sha}?per_page=100&page={n}`) | Each file's patch; its message, author and committer names and emails, and GitHub usernames | Changed-file paths |
+| The git commit | Its message, and author and committer names and emails | That it exists |
+| Workflow runs | The run's title, the GitHub usernames of who started it, and the head commit's message, author and committer names and emails | Ids, paths, attempts and names |
+| Workflow run jobs | Runner names, step names and labels | Names, attempts, and start and end times |
+| Check runs | Each check's own output: a title, a summary and text, which can hold anything the tool wrote | Ids, names, status, conclusions, the check suite, and the name of the App that made it |
+| Deployments and their statuses | The creator's GitHub username, a description and a payload | Ids, commits, status and times |
+| The pull request, and an issue | Its title and text, and GitHub usernames | What the table above names |
+
+A test-report artifact is downloaded whole, and only the counts in the named report are read. The Worker
+keeps none of the rest, except the claims in a handback block, and a username that the block names or
+that is part of the repository's name. The record holds the SHA-256 of each response body as received,
+never the body. `hosted/test/privacy.test.ts` proves no
+name, email, patch or message from the file list, a compare or a commit reaches a record, a stored
+object or a response. Running the check
 yourself (`dunstan check`, the Action) avoids the App altogether.
 
 The App asks for no write permission of any kind, subscribes to one event (`pull_request`, for
@@ -233,10 +249,10 @@ installation token for the named repository only, with the same read permissions
 | --- | --- | --- |
 | The signed record and its signature | R2, in the EU jurisdiction | Your installation's retention: 90 days by default, down to 0 |
 | Your installation: its id, the account login, its retention | D1 | Until you uninstall the App |
-| Your API keys, as SHA-256 hashes, each with its expiry and the repositories it is for, if any | D1 | Until it expires, is revoked, or you uninstall the App |
+| Your API keys, as SHA-256 hashes, each with when it was made, its expiry and the repositories it is for, if any | D1 | Until it expires, is revoked, or you uninstall the App |
 | Your installation's plan and trial end | D1 | Until you uninstall the App |
-| The usage ledger: for each pull request the service made a record for, its repository (name and GitHub id; the name is written `owner/name@id` once another repository has it) and number, the first and last record ids and how many records, whether any checked a claim, which selection signals were read and which matched, and its merge time once read | D1 | Until you uninstall the App, whatever your retention, since usage and the Free limit are counted from it |
-| Automatic records: each repository they are on for (its id, name and the choice made) | D1 | Until they are turned off or you uninstall the App |
+| The usage ledger: for each pull request the service made a record for, its repository (name and GitHub id; the name is written `owner/name@id` once another repository has it) and number, the first and last record ids and how many records, whether any checked a claim, which selection signals were read and which matched, its merge time once read, whether it was closed without merging, and when the row was made and last changed | D1 | Until you uninstall the App, whatever your retention, since usage and the Free limit are counted from it |
+| Automatic records: each repository they are on for (its id, name, the choice made, and when it was turned on and last changed) | D1 | Until they are turned off or you uninstall the App |
 | Automatic records: each merged pull request waiting for its check (repository, number, merged commit, tries), or whose check could not be made, with a short code saying why | D1 | Until the check ends; 90 days when it could not be made; at most until you uninstall the App |
 | Request logs: one line for a request that failed inside the Worker (the error's type and where in the code it was thrown, never its message), one line of counts for each daily sweep, and one for each run of automatic checks that had something to do | Cloudflare (Workers Logs) | 7 days |
 
@@ -244,7 +260,8 @@ A record carries the block (your claims), the repository and pull request number
 paths, check and workflow names, deployment environment names, commit ids, and the SHA-256 of each
 GitHub answer. It carries no file contents and no report text: the report's SHA-256 only. Commit
 author names and emails never enter it. A GitHub login can appear only where the block itself names
-one. For a report carrying `dunstan-review` blocks (DRAFT D.18), the stored DRAFT 0.2.0 record also
+one, or where the repository belongs to a personal account, whose name is in the repository's. For a report
+carrying `dunstan-review` blocks (DRAFT D.18), the stored DRAFT 0.2.0 record also
 carries the review-block chain and commit/file metadata described under [Review blocks](#review-blocks-draft-020-spec-d18).
 
 A raw session log is never stored, logged or returned: not its bytes, not their base64 form, not
@@ -264,14 +281,19 @@ model, and keeps none of its raw bytes, so a secret in its reasoning, its comman
 output reaches no record, answer, stored object or log line (`hosted/test/session-log-secrets.test.ts`,
 "keeps none of them in the record, the answer, a stored object, a D1 row or a log line").
 
-- **Retention 0** returns the record and stores nothing.
+- **Retention 0** returns the record and stores no record. The usage ledger is still kept, and no
+  automatic records are made.
+- **A Cejel release record** keeps its own copy of each claim record it joins until you uninstall the
+  App, even after the original has expired.
 - **Expiry.** A record past its installation's retention is never served, the daily sweep deletes
   it, and a lifecycle rule on the bucket deletes anything older than 90 days whatever the Worker
   does. Lowering the retention applies to records already stored.
 - **Uninstall.** When you uninstall the App, GitHub sends `installation.deleted` and the Worker
-  deletes your keys and every stored record at once. If that delivery never arrives or the deletion
+  deletes your keys, every stored record and the usage ledger at once. If that delivery never arrives or the deletion
   is interrupted, the daily sweep (which also asks GitHub whether each installation still exists)
-  finishes it. Stated window: **within 24 hours of the uninstall**.
+  finishes it. Stated window: **within 24 hours of the uninstall**. Cloudflare's automatic
+  database backups can still hold deleted installation, key and usage data for up to 30 days. They are
+  used only to recover from a failure.
 
 Request logs hold no API key, no report, no record, no request or response body and no repository
 content. Cloudflare's per-request invocation logs, which describe each request and response, are

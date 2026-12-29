@@ -310,7 +310,8 @@ and what each conclusion means: [`docs/action.md`](docs/action.md).
 
 ## The hosted tier
 
-Optional, beside the local tools, which never use it. `POST /v0.1/check` with a report or block and
+Optional, beside the local tools, which use it only when you run `dunstan send` or set up sending in
+the Claude Code plugin. `POST /v0.1/check` with a report or block and
 a pull request; Barg Labs' read-only GitHub App reads that pull request's metadata (never file
 contents); the same checker returns a record signed with SSHSIG, which `dunstan verify` re-runs
 offline for the same verdict. Records are kept 90 days by default, report text never. What is read
