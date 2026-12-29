@@ -285,7 +285,8 @@ Each prints how many keys it revoked. List again to check.
 
 ### Retention
 
-To change how long an installation's records are kept (0 stores nothing; at most 90):
+To change how long an installation's records are kept (0 stores no record, and the
+usage ledger is still kept; at most 90):
 
 ```sh
 node --experimental-strip-types hosted/scripts/set-retention.ts --installation <id> --days <0-90>
@@ -310,7 +311,7 @@ The last command prints two lines, and they must agree.
 
 ## Afterwards
 
-- **Uninstall.** Deleting an installation removes its keys and records at once; the daily sweep
+- **Uninstall.** Deleting an installation removes its keys, records and usage ledger at once; the daily sweep
   (`17 3 * * *` UTC) finishes any interrupted deletion and catches an uninstall whose webhook was
   lost. Check with the `SELECT` in step 7.
 - **Request logs.** `hosted/wrangler.toml` turns on Workers Logs for the Worker's own three

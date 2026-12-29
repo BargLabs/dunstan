@@ -54,7 +54,7 @@ for each head commit, and Cejel keeps a signed record. No `dunstan init` and no 
   outside the repository; and any session of a repository you did not name. One kept inside a repository you
   named, with its own `.git` or as a submodule, counts as another repository: its sessions and
   paths are left out. Which repository a session is of is settled when it starts; one the plugin
-  did not see start is not sent. [`docs/hosted.md`](../../docs/hosted.md#without-typing-it) says
+  did not see start is not sent. [`docs/hosted.md`](https://github.com/BargLabs/dunstan/blob/main/docs/hosted.md#without-typing-it) says
   what cannot be told apart.
 - **What a `pass` shows:** the head commit came from the session, and no commit the session names is
   missing. It does not check test counts. A handback block does.
@@ -62,7 +62,7 @@ for each head commit, and Cejel keeps a signed record. No `dunstan init` and no 
 Claude Code shows the result at your next message. With either setting empty the hook does nothing.
 The pull request is the one the GitHub CLI names, or without it, the one GitHub's API gives for the
 commit, read with the GitHub token above if you gave one. More:
-[`docs/hosted.md`](../../docs/hosted.md#without-typing-it).
+[`docs/hosted.md`](https://github.com/BargLabs/dunstan/blob/main/docs/hosted.md#without-typing-it).
 
 ## Changes in 0.1.36
 
@@ -75,8 +75,10 @@ commit, read with the GitHub token above if you gave one. More:
 - **What it does not stop.** A repository you trust in Claude Code can still set the environment that
   plugins run in, through its own `.claude/settings.json`, and so run code with the token. Read those
   settings before you trust a repository, and give the plugin a read-only token.
+  Nor does it stop a `node` that the repository carries, if your `PATH` has a relative entry such as
+  `./node_modules/.bin`: remove such entries.
 - **Other MCP clients.** One that starts its servers in the open project has the same weakness with the
-  `npx` entry. [`docs/mcp.md`](../../docs/mcp.md#in-another-mcp-client) gives an entry that does not.
+  `npx` entry. [`docs/mcp.md`](https://github.com/BargLabs/dunstan/blob/main/docs/mcp.md#in-another-mcp-client) gives an entry that does not.
 
 A relative `outPath` still means a path in the folder the session is in. The checker, its verdicts and
 the record format are as in 0.1.35. Not tested on Windows.
@@ -438,7 +440,7 @@ Fixes from an early outside user's first install: #175, #176, #177, #178 and #17
   JUnit record CI published, read as the check reads them. When those counts do not settle, it
   returns the block without tests and says why, and the skill tells Claude never to fill them in by
   hand. `tests.from: "local"` declares a local run. The block is byte for byte what the CLI prints:
-  [`docs/mcp.md`](../../docs/mcp.md).
+  [`docs/mcp.md`](https://github.com/BargLabs/dunstan/blob/main/docs/mcp.md).
 
 ## Changes in 0.1.15
 
@@ -447,7 +449,7 @@ Fixes from an early outside user's first install: #175, #176, #177, #178 and #17
   reads it again from the first page, up to 3 reads, so a pull request that closed during the read
   is listed rather than missed (when all 3 reads moved, the last can still miss one, and the summary
   says so). The record keeps each abandoned read's pages, and `dunstan verify` checks the rule:
-  [`docs/survey.md`](../../docs/survey.md).
+  [`docs/survey.md`](https://github.com/BargLabs/dunstan/blob/main/docs/survey.md).
 
 ## Changes in 0.1.14
 
@@ -466,18 +468,18 @@ Fixes from an early outside user's first install: #175, #176, #177, #178 and #17
   unchanged.
 - **`dunstan junit-merge`** joins the JUnit files Maven Surefire and Gradle write, one per test
   class, into the one file a record names. CI recipes for pytest, jest, vitest, Maven, Gradle and
-  Go: [`docs/ci-test-records.md`](../../docs/ci-test-records.md).
+  Go: [`docs/ci-test-records.md`](https://github.com/BargLabs/dunstan/blob/main/docs/ci-test-records.md).
 - **Tests claims need a token**, as `closes` does: GitHub answers an artifact download only with
   one, even on a public repository, so without a token a test count is `unverifiable`
   (`source_unreadable:artifact`). The documentation said otherwise before.
 - **`dunstan survey` (DRAFT)**, a read-only report over a repository's recent closed pull requests
   of which claims the record could settle and why the rest could not. It records whether it read
   with a token and lists each pull request once, and its record verifies offline for consistency,
-  not completeness: [`docs/survey.md`](../../docs/survey.md).
+  not completeness: [`docs/survey.md`](https://github.com/BargLabs/dunstan/blob/main/docs/survey.md).
 - **Marketplace listing.** The Action's description uses the words people search for, and the
   repository README opens with the Dunstan logo, one sentence on what Dunstan checks and a complete
   `pull_request` workflow. No behaviour change.
-- **Study 3 withdrawn.** [`WITHDRAWAL.md`](../../experiments/open-source-advisory-2026-11-study3/WITHDRAWAL.md)
+- **Study 3 withdrawn.** [`WITHDRAWAL.md`](https://github.com/BargLabs/dunstan/blob/main/experiments/open-source-advisory-2026-11-study3/WITHDRAWAL.md)
   records that the operator withdrew study 3 on 19 October 2026, before any search ran. Its
   preregistration is unchanged.
 
